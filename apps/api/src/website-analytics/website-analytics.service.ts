@@ -144,7 +144,43 @@ export class WebsiteAnalyticsService implements OnModuleInit, OnModuleDestroy {
         WHERE NOT is_excluded AND traffic_type='human' AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)
         GROUP BY device_type ORDER BY hits DESC`,[days]),
     ]);
+    // This is an aggregate comparison, not a person-level funnel. The
+    // privacy-preserving visitor digest is intentionally not linked to accounts.
+    const [registrationTraffic, registrations, registrationCountries, registrationSources] = await Promise.all([
+      this.db.query(`SELECT count(*)::int AS pageviews,
+        count(DISTINCT (visit_day,visitor_key))::int AS daily_unique_visitors
+        FROM website_pageviews WHERE NOT is_excluded AND traffic_type='human'
+        AND path IN ('/register','/register/')
+        AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)`,[days]),
+      this.db.query(`SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM user_auth_identities i WHERE i.user_id=u.id
+            AND i.provider IN ('google','github')
+            AND i.created_at >= u.created_at - interval '1 minute'
+            AND i.created_at <= u.created_at + interval '5 minutes'
+          ) THEN (SELECT i.provider FROM user_auth_identities i WHERE i.user_id=u.id
+            AND i.provider IN ('google','github')
+            AND i.created_at >= u.created_at - interval '1 minute'
+            AND i.created_at <= u.created_at + interval '5 minutes'
+            ORDER BY i.created_at,i.provider LIMIT 1) ELSE 'email_or_unknown' END AS method,
+          count(*)::int AS accounts
+        FROM users u WHERE u.created_at >= ((now() AT TIME ZONE 'UTC')::date - ($1::int-1))::timestamp AT TIME ZONE 'UTC'
+        GROUP BY 1 ORDER BY 1`,[days]),
+      this.db.query(`SELECT country_code,count(*)::int AS views,
+        count(DISTINCT (visit_day,visitor_key))::int AS daily_unique_visitors
+        FROM website_pageviews WHERE NOT is_excluded AND traffic_type='human'
+          AND path IN ('/register','/register/')
+          AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)
+        GROUP BY country_code ORDER BY views DESC LIMIT 25`,[days]),
+      this.db.query(`SELECT coalesce(referrer_host,'Direct / unknown') AS source,
+        count(*)::int AS views FROM website_pageviews
+        WHERE NOT is_excluded AND traffic_type='human' AND path IN ('/register','/register/')
+          AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)
+        GROUP BY source ORDER BY views DESC LIMIT 15`,[days]),
+    ]);
     return {
+      registration: {traffic:registrationTraffic.rows[0],accountsByMethod:registrations.rows,
+        countries:registrationCountries.rows,sources:registrationSources.rows,
+        note:'Registration document requests only. Account counts are independent of visits; methods are inferred from social identities linked near account creation. No person-level attribution or conversion rate.'},
       days, since: new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0,10),
       generatedAt: new Date().toISOString(),
       summary: summary.rows[0], trend:trend.rows, countries:countries.rows,
