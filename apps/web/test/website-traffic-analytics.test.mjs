@@ -55,3 +55,14 @@ test('internal and test traffic is flagged without blocking the website',async()
  assert.match(screen,/Verified Google\/Bing\/Apple crawler hits/);
  assert.match(screen,/Excluded test\/internal requests/);
 });
+
+test('registration analytics keeps the public SEO registry and private route exclusions intact',async()=>{
+  const proxy=await read('../proxy.ts');
+  const dashboard=await read('../components/platform-website-traffic.tsx');
+  assert.match(proxy,/const isRegistration = path === '\/register' \|\| path === '\/register\//);
+  assert.match(proxy,/!isRegistration && \(!isIndexablePublicPath\(path\) \|\| exclusions\.test\(path\)\)/);
+  assert.match(proxy,/X-Robots-Tag.*noindex/);
+  assert.match(proxy,/next-router-prefetch/);
+  assert.match(dashboard,/Registration analytics/);
+  assert.match(dashboard,/independently counted new accounts/);
+});
