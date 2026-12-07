@@ -60,7 +60,10 @@ function referrerHost(request: NextRequest) {
 function trackable(request: NextRequest) {
   if (request.method!=='GET') return false;
   const path=request.nextUrl.pathname;
-  if (!isIndexablePublicPath(path) || exclusions.test(path) || /\.[a-z0-9]{2,6}$/i.test(path)) return false;
+  // Registration is a narrowly scoped first-party exception, not an indexable
+  // marketing route. Never collect authentication query parameters or private paths.
+  const isRegistration = path === '/register' || path === '/register/';
+  if ((!isRegistration && (!isIndexablePublicPath(path) || exclusions.test(path))) || /\.[a-z0-9]{2,6}$/i.test(path)) return false;
   // Router prefetches and React server-component fetches aren't page views.
   if (request.headers.has('rsc') || request.headers.has('next-router-prefetch') ||
       request.headers.has('next-router-state-tree')) return false;
