@@ -11,10 +11,11 @@ async function dir(p,privateDir){
  if(privateDir)check((s.mode&0o077)===0&&(typeof process.getuid!=='function'||s.uid===process.getuid()),'Private owned mount required');
  return p;
 }
-export async function buildStoppedRuntimeSpec({name,image,instanceId,workerSource,workerDependencies,controlDirectory,baileysRoot,chromiumRoot,excludedRoots,dispatchPort}){
+export async function buildStoppedRuntimeSpec({name,image,instanceId,workerSource,workerDependencies,controlDirectory,baileysRoot,chromiumRoot,excludedRoots,dispatchPort,dynamicAdmission=false}){
  check(/^relaywa-fenced-[a-f0-9-]{36}$/.test(name)&&name==='relaywa-fenced-'+instanceId&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(instanceId),'Invalid dedicated runtime name');
  check(/^sha256:[a-f0-9]{64}$/.test(image),'Immutable image ID required');
  check(Number.isInteger(dispatchPort)&&dispatchPort>=1024&&dispatchPort<=65535,'Invalid dispatch port');
+ check(typeof dynamicAdmission==='boolean','Explicit dynamic admission flag required');
  const code=await dir(workerSource,false),control=await dir(controlDirectory,true),baileys=await dir(baileysRoot,true),chromium=await dir(chromiumRoot,true);
  check(Array.isArray(excludedRoots)&&excludedRoots.length>0,'Explicit existing runtime auth roots required');
  const dependencies=await dir(workerDependencies,false);
@@ -37,9 +38,10 @@ export async function buildStoppedRuntimeSpec({name,image,instanceId,workerSourc
   {source:chromium,target:'/data/fenced-auth/chromium',rw:true}
  ];
  const args=['create','--name',name,'--restart=no','--network=host','--init','--label','relaywa.runtime=fenced','--label','relaywa.instance='+instanceId,'--env','FENCED_RUNTIME_ENABLED=true','--env','NODE_ENV=production','--env','SAFE_OUTBOUND_RETRIES_ENABLED=true','--workdir','/app','--entrypoint','node'];
+ if(dynamicAdmission)args.push('--env','FENCED_DYNAMIC_ADMISSION_ENABLED=true');
  for(const m of mounts)args.push('--mount','type=bind,source='+m.source+',target='+m.target+(m.rw?'':',readonly'));
  args.push(image,'/opt/worker/run-fenced-standby.js','/run/relaywa-instance/manifest.json');
- return Object.freeze({name,image,instanceId,dispatchPort,mounts:Object.freeze(mounts.map(Object.freeze)),args:Object.freeze(args)});
+ return Object.freeze({name,image,instanceId,dispatchPort,dynamicAdmission,mounts:Object.freeze(mounts.map(Object.freeze)),args:Object.freeze(args)});
 }
 // Inspect output must be filtered by the privileged launcher; do not log
 // raw Docker inspection or environment values.
