@@ -24,8 +24,9 @@ export function createScopedRuntimeStore(row,workerId,transport){
  async function sessionCall(sessionId,path,fields){check(sessionId);return call(path,fields)}
  function workFields(id){
    check(grant.sessionId);
-   const work=workContext.getStore();
-   if(!work||work.id!==id)throw new Error('Missing immutable work claim context');
+   const context=workContext.getStore();
+   const work=context?.claim;
+   if(!context?.active||!work||work.id!==id)throw new Error('Missing immutable work claim context');
    return {messageId:work.id,attempt:work.attempt};
  }
  const store={
@@ -58,7 +59,9 @@ export function createScopedRuntimeStore(row,workerId,transport){
      // Check immediately before entering the provider operation. This is a
      // DB guard only, not a replacement for hard process/socket fencing.
      await call('/messages/assert-claim',{messageId:claim.id,attempt:claim.attempt});
-     return workContext.run(claim,()=>send(store));
+     const context={claim,active:true};
+     try{return await workContext.run(context,()=>send(store));}
+     finally{context.active=false;}
    }
  });
 }
