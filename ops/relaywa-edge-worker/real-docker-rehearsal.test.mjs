@@ -47,7 +47,7 @@ test('disposable real Docker cold handoff, encrypted restore, and pinned target 
     const p=await fence.verifyFence(incidentId,plan);
     return {handoffId,sourceStopped:p.sourceStopped,sourceRestartBlocked:p.sourceRestartBlocked,targetStopped:p.targetRuntimeStopped,exclusiveLockHeld:p.exclusiveLockHeld};
    }});
-   assert.equal(moved.verified,true);
+   assert.equal(moved.authReference,'cold-move:'+handoffId+':'+backup.manifest.sha256);
    await assert.rejects(()=>lstat(profile),{code:'ENOENT'});
    await fence.startFencedTarget(incidentId,plan);
    assert.equal(await docker(['exec',target.id,'cat','/fixture/'+handoffId+'/'+sessionId+'/fixture.txt']),'synthetic-profile');
