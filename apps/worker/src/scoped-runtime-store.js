@@ -53,6 +53,26 @@ export function createScopedRuntimeStore(row,workerId,transport){
    revoke(){revoked=true},
    isRevoked(){return revoked},
    assertOwnership:async()=>{await call('/sessions/assert-ownership')},
+   async claimMessage(messageId){
+     const result=await call(messageId?'/messages/claim':'/messages/poll',messageId?{messageId}:{});
+     const row=result.message??null;
+     if(row){
+       captureWork(grant,row);
+       for(const field of ['action_payload','raw_payload']){
+         if(typeof row[field]==='string')row[field]=JSON.parse(row[field]);
+       }
+     }
+     return row;
+   },
+   async claimCommand(){
+     const row=(await call('/commands/claim')).command??null;
+     if(row)captureWork(grant,row);
+     return row;
+   },
+   async completeCommand(row,error){
+     const claim=captureWork(grant,row);
+     return call(error===undefined?'/commands/complete':'/commands/fail',{commandId:claim.id,attempt:claim.attempt,...(error===undefined?{}:{error:String(error?.message??error).slice(0,2000)})});
+   },
    async runMessage(row,send){
      check(grant.sessionId);
      const claim=captureWork(grant,row);
