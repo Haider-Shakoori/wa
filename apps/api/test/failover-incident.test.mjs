@@ -20,6 +20,7 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await c.query(migration.replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
  await c.query(await readFile(new URL('../migrations/061_supervised_failback.sql',import.meta.url),'utf8'));
  await c.query((await readFile(new URL('../migrations/062_failover_backup_records.sql',import.meta.url),'utf8')).replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
+ await c.query(`CREATE TEMP TABLE relaywa_runtime_admission(id text PRIMARY KEY,instance_id uuid,accepting boolean);`);
  const sourceInstance=randomUUID(),targetInstance=randomUUID();
  const plan={sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[1,2].map(()=>({sessionId:randomUUID(),organizationId:randomUUID(),workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}))};
  await c.query(`CREATE TEMP TABLE relaywa_runtime_instances(id uuid PRIMARY KEY,worker_id text,revoked_at timestamptz);
@@ -62,6 +63,9 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await c.query("INSERT INTO whatsapp_sessions VALUES('unexpected','tenant','primary',NULL,0,'baileys','logged_out',NULL,NULL,now())");
  await assert.rejects(()=>transferFencedOwnership(c,incident,'test-host','standby',moves),/inventory changed/);
  await c.query("DELETE FROM whatsapp_sessions WHERE id='unexpected'");
+ await c.query("INSERT INTO relaywa_runtime_admission VALUES('global',$1,true)",[sourceInstance]);
+ await assert.rejects(()=>transferFencedOwnership(c,incident,'test-host','standby',moves),/Close runtime admission/);
+ await c.query("UPDATE relaywa_runtime_admission SET accepting=false");
  await c.query("SAVEPOINT transfer_rollback");
  assert.deepEqual(await transferFencedOwnership(c,incident,'test-host','standby',moves),{count:2,phase:'ownership_transferred'});
  assert.equal((await inspectFailoverTransfer(c,incident,'test-host')).state,'transferred');
