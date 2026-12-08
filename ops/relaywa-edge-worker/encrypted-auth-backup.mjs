@@ -78,7 +78,8 @@ export async function createEncryptedAuthBackup({authRoot,backupRoot,backupId,ke
   }});
   await pipeline(child.stdout,digestStream(hash,maxBytes),cipher,sink);
   await done;
-  const st=await fd.stat();await fd.write(cipher.getAuthTag(),0,tagSize,st.size);await fd.sync();await fd.close();fd=undefined;
+  const st=await fd.stat();check(st.size===offset,'Encrypted archive size mismatch');
+  const tag=cipher.getAuthTag();check((await fd.write(tag,0,tagSize,offset)).bytesWritten===tagSize,'Short authentication tag write');await fd.sync();await fd.close();fd=undefined;
   const expected=hash.digest('hex'),verified=await verifyEncryptedAuthBackup(tmp,secret,{maxBytes});
   check(verified.archiveSha256===expected,'Encrypted archive verification failed');
   check(JSON.stringify(await authTreeDigest(source))===JSON.stringify(before),'Source auth changed during backup');
