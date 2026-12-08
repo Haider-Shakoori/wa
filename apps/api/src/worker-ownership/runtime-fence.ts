@@ -1,0 +1,74 @@
+import type { PoolClient } from 'pg';
+
+// Staged runtime adapter. The caller MUST authenticate a registered runtime
+// instance and own the entire DB transaction. Never derive a grant from a
+// callback's current DB owner: it must be captured at acquisition time.
+export type OwnershipGrant={sessionId:string;organizationId:string;workerId:string;epoch:string};
+type WorkKind='message'|'command';
+type WorkClaim=OwnershipGrant&{id:string;attempt:string};
+const decimal=(s:unknown)=>typeof s==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(s)&&BigInt(s)<=9223372036854775807n;
+const valid=(g:OwnershipGrant)=>g&&typeof g.sessionId==='string'&&g.sessionId.length>0&&typeof g.organizationId==='string'&&g.organizationId.length>0&&typeof g.workerId==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(g.workerId)&&decimal(g.epoch);
+const workTables={message:'whatsapp_messages',command:'whatsapp_session_commands'} as const;
+function table(kind:WorkKind){if(kind!=='message'&&kind!=='command')throw new Error('Unsupported work kind');return workTables[kind]}
+
+// Session lock is held until COMMIT. Transfers must also lock the session
+// first. Expired leases never authorize a different worker to take ownership.
+export async function lockRuntimeOwnership(c:PoolClient,g:OwnershipGrant,requireLiveLease=true):Promise<boolean>{
+ if(!valid(g))return false;
+ const r=await c.query(`SELECT id FROM whatsapp_sessions
+ WHERE id::text=$1 AND organization_id::text=$2 AND worker_id=$3
+ AND ownership_epoch=$4::bigint AND deleted_at IS NULL
+ AND (NOT $5::boolean OR worker_lease_expires_at>now())
+ FOR UPDATE`,[g.sessionId,g.organizationId,g.workerId,g.epoch,requireLiveLease]);
+ return r.rowCount===1;
+}
+export async function renewOwnedSession(c:PoolClient,g:OwnershipGrant,leaseMs:number){
+ if(!Number.isSafeInteger(leaseMs)||leaseMs<1000||leaseMs>45000)return false;
+ if(!await lockRuntimeOwnership(c,g))return false;
+ const r=await c.query(`UPDATE whatsapp_sessions SET worker_lease_expires_at=now()+($5::int*interval '1 millisecond'),
+ last_heartbeat_at=now(),updated_at=now()
+ WHERE id::text=$1 AND organization_id::text=$2 AND worker_id=$3 AND ownership_epoch=$4::bigint`,[g.sessionId,g.organizationId,g.workerId,g.epoch,leaseMs]);
+ return r.rowCount===1;
+}
+// Called AFTER existing billing/session/queue checks, inside the same
+// transaction. It is not a replacement for those checks or the queue picker.
+export async function stampClaim(c:PoolClient,kind:WorkKind,g:WorkClaim){
+ const t=table(kind);
+ if(!decimal(g.attempt)||g.attempt==='0'||!await lockRuntimeOwnership(c,g))return false;
+ const r=await c.query(`UPDATE ${t} SET claim_ownership_epoch=$5::bigint
+ WHERE id::text=$1 AND session_id::text=$2 AND organization_id::text=$3
+ AND worker_id=$4 AND status='claimed' AND attempts=$6::bigint
+ AND (claim_ownership_epoch IS NULL OR claim_ownership_epoch=$5::bigint)`,
+ [g.id,g.sessionId,g.organizationId,g.workerId,g.epoch,g.attempt]);
+ return r.rowCount===1;
+}
+// Do not stamp historical claims during migration. Only claims created in a
+// transaction with a verified grant may enter this completion path.
+export async function lockOwnedClaim(c:PoolClient,kind:WorkKind,g:WorkClaim){
+ const t=table(kind);
+ if(!decimal(g.attempt)||g.attempt==='0'||!await lockRuntimeOwnership(c,g))return false;
+ const r=await c.query(`SELECT id FROM ${t} WHERE id::text=$1 AND session_id::text=$2
+ AND organization_id::text=$3 AND worker_id=$4 AND claim_ownership_epoch=$5::bigint
+ AND attempts=$6::bigint AND status='claimed' FOR UPDATE`,
+ [g.id,g.sessionId,g.organizationId,g.workerId,g.epoch,g.attempt]);
+ return r.rowCount===1;
+}
+export async function completeOwnedCommand(c:PoolClient,g:WorkClaim,error?:string){
+ if(!await lockOwnedClaim(c,'command',g))return false;
+ const r=await c.query(`UPDATE whatsapp_session_commands SET status=$2,completed_at=now(),last_error=$3
+ WHERE id::text=$1`,[g.id,error===undefined?'completed':'failed',error===undefined?null:error.slice(0,2000)]);
+ return r.rowCount===1;
+}
+export async function completeOwnedMessage(c:PoolClient,g:WorkClaim,result:{kind:'sent';providerId:string}|{kind:'failed';error:string}){
+ if(result.kind==='sent'&&(!result.providerId||result.providerId.length>500))return false;
+ if(!await lockOwnedClaim(c,'message',g))return false;
+ // A known provider ID is not proof of recipient delivery. Never let a
+ // failure overwrite recorded send evidence.
+ const r=result.kind==='sent'?await c.query(`UPDATE whatsapp_messages SET status='sent',provider_message_id=$2,
+ sent_at=now(),last_error=NULL,bull_job_id=NULL,retry_pending=false,updated_at=now()
+ WHERE id::text=$1 AND provider_message_id IS NULL AND sent_at IS NULL`,[g.id,result.providerId]):
+ await c.query(`UPDATE whatsapp_messages SET status='failed',last_error=$2,failed_at=now(),
+ bull_job_id=NULL,retry_pending=false,updated_at=now()
+ WHERE id::text=$1 AND provider_message_id IS NULL AND sent_at IS NULL`,[g.id,result.error.slice(0,2000)]);
+ return r.rowCount===1;
+}
