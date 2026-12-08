@@ -36,3 +36,6 @@ jobs:
 
       - name: Exercise failover coordinator with simulated worker and database failures
         run: node --test ops/relaywa-edge-worker/failover-coordinator.test.mjs
+
+      - name: Verify Docker fencing adapter and encrypted synthetic backup
+        run: node --test ops/relaywa-edge-worker/docker-fence.test.mjs ops/relaywa-edge-worker/encrypted-auth-backup.test.mjs
