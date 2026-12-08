@@ -91,3 +91,24 @@ export async function prepareTargetManifest({controlRoot,instanceId,workerId,dis
  await publish(join(dir,'manifest.json'),JSON.stringify(output));await syncDir(dir);
  return {verified:true,manifestPath:join(dir,'manifest.json')};
 }
+
+// Publish only dispatch routing material into the separate API-readable
+// directory. No callback credentials, auth state, or default worker fallback.
+export async function publishTargetRoute({controlRoot,routeRoot,instanceId,verifyFence}){
+ check(uuid(instanceId)&&typeof verifyFence==='function'&&await verifyFence()===true,'Route provisioning fence missing');
+ const source=await privateRoot(join(await privateRoot(controlRoot),instanceId)),target=await privateRoot(routeRoot);
+ check(source!==target&&!inside(source,target)&&!inside(target,source),'Route directory must be separate');
+ const fd=await open(join(source,'route.json'),constants.O_RDONLY|constants.O_NOFOLLOW);
+ let record;
+ try{
+  const st=await fd.stat();
+  check(st.isFile()&&st.nlink===1&&(st.mode&0o077)===0&&st.size>0&&st.size<=4096&&(typeof process.getuid!=='function'||st.uid===process.getuid()),'Invalid source route file');
+  record=JSON.parse(await fd.readFile('utf8'));
+ }finally{await fd.close()}
+ const url=new URL(record.url);
+ check(record.instanceId===instanceId&&token(record.secret)&&url.protocol==='http:'&&url.hostname==='127.0.0.1'&&url.port&&url.pathname==='/'&&!url.username&&!url.password&&!url.search&&!url.hash,'Route binding rejected');
+ check(await verifyFence()===true,'Route provisioning fence lost');
+ const path=join(target,instanceId+'.json');
+ await publish(path,JSON.stringify({instanceId,url:url.origin,secret:record.secret}));await syncDir(target);
+ return {verified:true,instanceId};
+}
