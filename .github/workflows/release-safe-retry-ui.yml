@@ -1,0 +1,23 @@
+name: Release safe retry customer UI
+on:
+  push:
+    branches: [feat/safe-outbound-retries-20261208]
+    paths: ['.github/workflows/release-safe-retry-ui.yml']
+permissions:
+  contents: read
+concurrency:
+  group: relaywa-live-web-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.head_commit.message == 'ops activate verified safe retry customer UI'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: node ops/relaywa-edge-worker/release-safe-retry-ui.mjs
