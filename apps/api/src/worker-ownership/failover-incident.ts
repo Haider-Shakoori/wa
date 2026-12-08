@@ -40,6 +40,7 @@ export async function recordFailoverAuthMove(c:PoolClient,incident:string,sessio
 export async function recordFailoverPhase(c:PoolClient,incident:string,previous:Phase,next:Phase,evidence:Record<string,unknown>){
  const r=await lock(c,incident);
  check(r.phase===previous&&phases.indexOf(previous)>=0&&phases.indexOf(next)===phases.indexOf(previous)+1,'Invalid phase transition');
+ check(next!=='ownership_transferred','Ownership transfer requires atomic database transition');
  let safe:Record<string,unknown>={};
  if(next==='fenced'){check(evidence.verified===true,'Fence evidence missing');safe={verified:true}}
  if(next==='backup_verified'){check(id(evidence.reference),'Backup evidence missing');safe={reference:evidence.reference}}
