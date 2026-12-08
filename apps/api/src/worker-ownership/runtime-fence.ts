@@ -30,17 +30,26 @@ export async function renewOwnedSession(c:PoolClient,g:OwnershipGrant,leaseMs:nu
  WHERE id::text=$1 AND organization_id::text=$2 AND worker_id=$3 AND ownership_epoch=$4::bigint`,[g.sessionId,g.organizationId,g.workerId,g.epoch,leaseMs]);
  return r.rowCount===1;
 }
-// Called AFTER existing billing/session/queue checks, inside the same
-// transaction. It is not a replacement for those checks or the queue picker.
-export async function stampClaim(c:PoolClient,kind:WorkKind,g:WorkClaim){
+// The caller supplies the existing authorized queue transition (including
+// subscription, scheduling, payload and rate-limit checks). Lock the session
+// BEFORE the work row; require a genuinely queued row before invoking it.
+// The whole function must run in one transaction. Throwing rolls it back.
+export async function claimWithOwnership(c:PoolClient,kind:WorkKind,g:WorkClaim,
+ claim:()=>Promise<boolean>){
  const t=table(kind);
  if(!decimal(g.attempt)||g.attempt==='0'||!await lockRuntimeOwnership(c,g))return false;
+ const prior=await c.query(`SELECT id FROM ${t}
+ WHERE id::text=$1 AND session_id::text=$2 AND organization_id::text=$3
+ AND status='queued' AND attempts=$4::bigint-1 FOR UPDATE`,
+ [g.id,g.sessionId,g.organizationId,g.attempt]);
+ if(prior.rowCount!==1)return false;
+ if(!await claim())return false;
  const r=await c.query(`UPDATE ${t} SET claim_ownership_epoch=$5::bigint
  WHERE id::text=$1 AND session_id::text=$2 AND organization_id::text=$3
- AND worker_id=$4 AND status='claimed' AND attempts=$6::bigint
- AND (claim_ownership_epoch IS NULL OR claim_ownership_epoch=$5::bigint)`,
+ AND worker_id=$4 AND status='claimed' AND attempts=$6::bigint`,
  [g.id,g.sessionId,g.organizationId,g.workerId,g.epoch,g.attempt]);
- return r.rowCount===1;
+ if(r.rowCount!==1)throw new Error('Claim transition did not match ownership');
+ return true;
 }
 // Do not stamp historical claims during migration. Only claims created in a
 // transaction with a verified grant may enter this completion path.
