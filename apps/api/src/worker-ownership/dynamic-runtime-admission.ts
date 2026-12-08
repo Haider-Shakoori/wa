@@ -65,3 +65,40 @@ export async function requestDynamicLifecycle(c:PoolClient,organizationId:string
  check(pending.rowCount===0,'Lifecycle operation already pending');
  await c.query("INSERT INTO whatsapp_session_commands(id,organization_id,session_id,command,status) VALUES($1,$2,$3,$4,'queued')",[commandId,organizationId,sessionId,action]);
 }
+
+// Revalidate the entire observed cohort while the admission lock is held.
+// The caller records the incident in this same transaction, before touching
+// auth state. If a session was admitted after observation, stop before moves.
+type HandoffMember={sessionId:string;organizationId:string;workerId:string;instanceId:string;epoch:string;engine:string};
+type HandoffPlan={sourceInstance:string;targetInstance:string;sourceWorker:string;targetWorker:string;sessions:readonly HandoffMember[]};
+export async function closeAdmissionForHandoff(c:PoolClient,p:HandoffPlan){
+ await setRuntimeAdmission(c,p.sourceInstance,false);
+ const r=await c.query<{id:string;organization_id:string;worker_id:string;ownership_instance_id:string;ownership_epoch:string;engine:string;status:string}>(
+  'SELECT id::text,organization_id::text,worker_id,ownership_instance_id::text,ownership_epoch::text,engine,status FROM whatsapp_sessions WHERE deleted_at IS NULL AND (ownership_instance_id=ANY($1::uuid[]) OR worker_id=ANY($2::text[])) ORDER BY id FOR UPDATE',
+  [[p.sourceInstance,p.targetInstance],[p.sourceWorker,p.targetWorker]]);
+ const expected=new Map(p.sessions.map(s=>[s.sessionId,s]));
+ check(r.rows.length===expected.size&&expected.size===p.sessions.length&&expected.size>0&&r.rows.every(row=>{
+  const s=expected.get(row.id);
+  return s&&s.workerId===p.sourceWorker&&s.instanceId===p.sourceInstance&&row.organization_id===s.organizationId&&row.worker_id===s.workerId&&row.ownership_instance_id===s.instanceId&&row.ownership_epoch===s.epoch&&row.engine===s.engine&&['connected','connecting','reconnecting','disconnected'].includes(row.status);
+ }),'Source or target inventory changed before handoff');
+}
+// Called in the same transaction as verified incident completion. The
+// database independently checks the full target cohort, live leases and
+// source revocation; host proof of actual socket recovery is still required.
+export async function openAdmissionAfterHandoff(c:PoolClient,incidentId:string,instanceId:string){
+ await c.query("SELECT pg_advisory_xact_lock(hashtextextended('relaywa-dynamic-admission',0))");
+ const q=await c.query<{source_instance:string;target_instance:string;cohort:HandoffMember[];phase:string;manual_recovery_required:boolean;completed_at:unknown}>(
+  'SELECT source_instance::text,target_instance::text,cohort,phase,manual_recovery_required,completed_at FROM relaywa_failover_incidents WHERE id=$1 FOR UPDATE',[incidentId]);
+ const i=q.rows[0];
+ check(i&&i.target_instance===instanceId&&i.phase==='verified'&&i.completed_at&&!i.manual_recovery_required,'Incident is not verified and completed');
+ const identities=await c.query<{id:string;worker_id:string;revoked_at:unknown}>('SELECT id::text,worker_id,revoked_at FROM relaywa_runtime_instances WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',[[i.source_instance,instanceId]]);
+ const source=identities.rows.find(r=>r.id===i.source_instance),target=identities.rows.find(r=>r.id===instanceId);
+ check(source?.revoked_at&&target&&!target.revoked_at,'Admission runtime identity mismatch');
+ const r=await c.query<{id:string;organization_id:string;worker_id:string;ownership_epoch:string;engine:string;status:string;live:boolean}>('SELECT id::text,organization_id::text,worker_id,ownership_epoch::text,engine,status,COALESCE(worker_lease_expires_at>clock_timestamp(),false) AS live FROM whatsapp_sessions WHERE ownership_instance_id=$1 AND deleted_at IS NULL ORDER BY id FOR UPDATE',[instanceId]);
+ const members=new Map(i.cohort.map(s=>[s.sessionId,s]));
+ check(members.size>0&&r.rows.length===members.size&&r.rows.every(row=>{
+  const s=members.get(row.id);
+  return s&&row.organization_id===s.organizationId&&row.worker_id===target!.worker_id&&row.ownership_epoch===(BigInt(s.epoch)+1n).toString()&&row.engine===s.engine&&row.status==='connected'&&row.live;
+ }),'Target recovery cohort is not connected with live leases');
+ await setRuntimeAdmission(c,instanceId,true);
+}
