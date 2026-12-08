@@ -24,3 +24,18 @@
 Use the authenticated support/super-admin outbound reliability report for aggregate retry counts and stale claims. Exact matching post-claim send events with a single nonempty provider ID are investigation candidates, not recipient delivery confirmation. Conflicting or absent evidence stays unresolved. No automatic database status mutation or message replay is performed by the report.
 
 A second independently hosted worker, securely replicated auth-state storage, and highly available API/database would be separate requirements for host-level failover.
+
+## Staged release integration checklist (December 8, 2026)
+
+The feature branch implements the journal, per-instance credentials, scoped worker callbacks and acquisition, cold auth moves, encrypted backup/restore, host lock, Docker fencing, atomic ownership transfer, recovery lease, composed coordinator and manual failback. Migration 062 binds individual backup provenance and hashes to the incident before permitting auth movement. Provisioning helpers generate private instance-specific credentials, validate per-instance routes and map transferred host directories into the stopped target manifest.
+
+These are **not production activation approval**. Current production still uses the legacy primary and a heartbeat-only standby; the standby has no auth mounts. Both are on one VPS.
+
+Before a release:
+
+- Integrate the staging overlay with the actual live bridge and worker code, compile against that exact revision, review any production-only behavior (webhooks, QR, status, direct uploads, retry and subscriptions), and verify direct DB worker paths cannot bypass the fence.
+- Provision a protected coordinator-only DB role and encrypted backup key outside Git and logs. Apply migrations 057–062 with explicit schema/rollback preflight. Enroll the primary in a supervised maintenance window, preserving all existing auth; handle inactive/logged-out ownership explicitly rather than silently dropping sessions.
+- Prepare a **separate stopped** runtime container with immutable pinned image, private credential/control mounts and dedicated auth mounts (not the current heartbeat container). Route only through the explicitly verified instance listener. Independently verify the Docker identity, mounts, restart policy and all external supervisors. Route changes need an API-side provisioning mechanism and verification.
+- Wire the actual host observation and launch/provisioning callbacks, independently validate complete session inventory, verify actual recovered status/heartbeats and dispatch routing; implement a verified drain and explicit approval channel for supervised failback.
+- Perform end-to-end integration in a disposable topology and controlled WhatsApp test identity. Verify restore with actual Baileys/Chromium profiles; never use customer auth in CI. Do not enable automated promotion until all gates are satisfied.
+- Release monitoring/reconciliation independently if the failover gates are not ready. Obtain separate approval for any controlled live failover or worker restart. Never replay uncertain claims.
