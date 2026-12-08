@@ -11,13 +11,14 @@ async function dir(p,privateDir){
  if(privateDir)check((s.mode&0o077)===0&&(typeof process.getuid!=='function'||s.uid===process.getuid()),'Private owned mount required');
  return p;
 }
-export async function buildStoppedRuntimeSpec({name,image,instanceId,workerSource,controlDirectory,baileysRoot,chromiumRoot,excludedRoots,dispatchPort}){
+export async function buildStoppedRuntimeSpec({name,image,instanceId,workerSource,workerDependencies,controlDirectory,baileysRoot,chromiumRoot,excludedRoots,dispatchPort}){
  check(/^relaywa-fenced-[a-f0-9-]{36}$/.test(name)&&name==='relaywa-fenced-'+instanceId&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(instanceId),'Invalid dedicated runtime name');
  check(/^sha256:[a-f0-9]{64}$/.test(image),'Immutable image ID required');
  check(Number.isInteger(dispatchPort)&&dispatchPort>=1024&&dispatchPort<=65535,'Invalid dispatch port');
  const code=await dir(workerSource,false),control=await dir(controlDirectory,true),baileys=await dir(baileysRoot,true),chromium=await dir(chromiumRoot,true);
  check(Array.isArray(excludedRoots)&&excludedRoots.length>0,'Explicit existing runtime auth roots required');
- const roots=[code,control,baileys,chromium];
+ const dependencies=await dir(workerDependencies,false);
+ const roots=[code,dependencies,control,baileys,chromium];
  for(let i=0;i<roots.length;i++)for(let j=i+1;j<roots.length;j++)check(!within(roots[i],roots[j])&&!within(roots[j],roots[i]),'Overlapping runtime mounts');
  for(const excluded of excludedRoots){
   const p=await realpath(excluded);
@@ -30,6 +31,7 @@ export async function buildStoppedRuntimeSpec({name,image,instanceId,workerSourc
  check((await lstat(join(code,'run-fenced-standby.js'))).isFile(),'Staged runtime entrypoint missing');
  const mounts=[
   {source:code,target:'/opt/worker',rw:false},
+  {source:dependencies,target:'/opt/worker/node_modules',rw:false},
   {source:control,target:'/run/relaywa-instance',rw:false},
   {source:baileys,target:'/data/fenced-auth/baileys',rw:true},
   {source:chromium,target:'/data/fenced-auth/chromium',rw:true}
