@@ -52,3 +52,35 @@ test('replacement startup rejects a missing profile before a manager can start',
   await assert.rejects(()=>startFencedStandbyRuntime({workerId:'standby',instanceId,sessions:[{id:randomUUID(),organization_id:'o',worker_id:'standby',ownership_instance_id:instanceId,ownership_epoch:'2',status:'reconnecting',engine:'baileys',authRoot:root}],transport:async()=>{throw Error('unexpected transport')},createManager:async()=>{throw Error('unexpected manager')}}),/ENOENT/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
+
+test('dynamic assignment attaches a new generation with fresh auth and never restores old credentials',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'relaywa-dynamic-fixture-'));
+ let runtime;
+ try{
+  const instanceId=randomUUID(),existing=randomUUID(),fresh=randomUUID(),org=randomUUID(),commandId=randomUUID();
+  const oldRoot=join(root,'existing'),dynamicRoot=join(root,'dynamic');
+  await mkdir(oldRoot,{mode:0o700});await mkdir(join(oldRoot,existing),{mode:0o700});await mkdir(dynamicRoot,{mode:0o700});
+  const row={id:existing,organization_id:org,worker_id:'standby',ownership_instance_id:instanceId,ownership_epoch:'2',status:'reconnecting',engine:'baileys',authRoot:oldRoot};
+  const newRow={...row,id:fresh,ownership_epoch:'3',status:'connecting'};
+  delete newRow.authRoot;
+  let restored=0,connected=0,completed=0,claimed=false;
+  runtime=await startFencedStandbyRuntime({workerId:'standby',instanceId,sessions:[row],pollMs:1000,heartbeatMs:1000,dynamicAuthRoots:{baileys:dynamicRoot},
+    transport:async(path,body)=>{
+     if(path==='/sessions/dynamic-assignments'){assert.equal(body.instanceId,instanceId);return {ownershipAccepted:true,sessions:[newRow]}}
+     if(path==='/commands/claim'&&body.sessionId===fresh&&!claimed){
+      claimed=true;return {ownershipAccepted:true,command:{id:commandId,session_id:fresh,organization_id:org,worker_id:'standby',claim_ownership_epoch:'3',attempts:'1',status:'claimed',command:'connect'}};
+     }
+     if(path==='/commands/complete'){assert.equal(body.commandId,commandId);completed++}
+     return {ownershipAccepted:true};
+    },
+    createManager:async({grant,authRoot})=>{
+     if(grant.sessionId===fresh)assert.equal(authRoot,join(dynamicRoot,'dynamic-'+fresh+'-3'));
+     return {restore:async()=>{restored++},connect:async()=>{connected++},disconnectRuntime:async()=>{}};
+    }
+  });
+  const deadline=Date.now()+5000;
+  while(!completed&&Date.now()<deadline)await new Promise(r=>setTimeout(r,50));
+  assert.equal(restored,1);assert.equal(connected,1);assert.equal(completed,1);
+  assert.ok(runtime.sessionIds.includes(fresh));
+ }finally{if(runtime)await runtime.close();await rm(root,{recursive:true,force:true})}
+});
