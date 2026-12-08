@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { lockRuntimeOwnership, lockOwnedClaim, renewOwnedSession, completeOwnedMessage, completeOwnedCommand } from './runtime-fence';
+import { lockRuntimeOwnership, lockOwnedClaim, renewOwnedSession, completeOwnedMessage, completeOwnedCommand, retryOwnedMessage } from './runtime-fence';
 import type { OwnershipGrant } from './runtime-fence';
 
 type Body=Record<string,unknown>;
@@ -19,7 +19,7 @@ export async function handleFencedCallback(
 ):Promise<Record<string,unknown>>{
  if(!principal?.workerId||body.workerId!==principal.workerId)return denied();
  const grant:OwnershipGrant={workerId:principal.workerId,sessionId:string(body.sessionId),organizationId:string(body.organizationId),epoch:string(body.ownershipEpoch)};
- if(!sessionPaths.has(path)&&!['/sessions/assert-ownership','/sessions/heartbeat','/messages/assert-claim','/messages/sent','/messages/failed','/commands/complete','/commands/fail'].includes(path))return denied();
+ if(!sessionPaths.has(path)&&!['/sessions/assert-ownership','/sessions/heartbeat','/messages/assert-claim','/messages/retry-before-send','/messages/sent','/messages/failed','/commands/complete','/commands/fail'].includes(path))return denied();
  return transaction(async client=>{
    if(path==='/sessions/heartbeat'){
      return {ownershipAccepted:await renewOwnedSession(client,grant,Number(body.leaseMs))};
@@ -29,6 +29,7 @@ export async function handleFencedCallback(
      const work={...grant,id:string(body.messageId),attempt:string(body.attempt)};
      if(!work.id)return denied();
      if(path==='/messages/assert-claim')return {ownershipAccepted:await lockOwnedClaim(client,'message',work)};
+     if(path==='/messages/retry-before-send')return retryOwnedMessage(client,work);
      const accepted=path==='/messages/sent'
        ?await completeOwnedMessage(client,work,{kind:'sent',providerId:string(body.providerMessageId)})
        :await completeOwnedMessage(client,work,{kind:'failed',error:string(body.error).slice(0,2000)});
