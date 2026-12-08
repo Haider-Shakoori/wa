@@ -700,9 +700,9 @@ export class SessionStore {
     );
   }
 
-  async claimDirectMessage(messageId) {
+  async claimDirectMessage(messageId, retry = false) {
     const result=await this.pool.query(`UPDATE whatsapp_messages m
-      SET status='claimed',worker_id=$1,claimed_at=now(),attempts=attempts+1,updated_at=now()
+      SET status='claimed',worker_id=$1,claimed_at=now(),attempts=attempts+1,retry_pending=false,updated_at=now()
       FROM whatsapp_sessions s, organizations o, organization_subscriptions sub
       WHERE m.id=$2 AND m.session_id=s.id
       AND o.id=m.organization_id AND o.suspended_at IS NULL
@@ -711,10 +711,47 @@ export class SessionStore {
       AND (sub.provider IS DISTINCT FROM 'stripe' OR sub.stripe_livemode=$3)
       AND sub.current_period_end>now()
       AND (sub.status<>'trialing' OR sub.trial_ends_at IS NULL OR sub.trial_ends_at>now())
-      AND m.direction='outbound' AND m.status='queued'
+      AND m.direction='outbound' AND m.status='queued' AND m.retry_pending=$4
+      AND (NOT $4::boolean OR (m.message_type='text' AND m.provider_message_id IS NULL AND m.sent_at IS NULL
+        AND m.next_attempt_at<=now() AND m.retry_expires_at>now() AND m.attempts<m.max_attempts))
       AND s.deleted_at IS NULL AND s.status='connected'
-      AND s.worker_id=$1 AND s.worker_lease_expires_at>now() RETURNING m.*`,[this.workerId,messageId,process.env.STRIPE_MODE === 'live']);
+      AND s.worker_id=$1 AND s.worker_lease_expires_at>now() RETURNING m.*`,[this.workerId,messageId,process.env.STRIPE_MODE === 'live',retry]);
     return result.rows[0]??null;
+  }
+
+  async scheduleSafeTextRetry(message, due) {
+    const result=await this.pool.query(`UPDATE whatsapp_messages
+      SET status='queued',retry_pending=true,next_attempt_at=$2,claimed_at=NULL,
+          last_error='Session unavailable before send; retry scheduled',updated_at=now()
+      WHERE id=$1 AND worker_id=$3 AND status='claimed' AND direction='outbound'
+        AND message_type='text' AND attempts=$4 AND attempts<max_attempts
+        AND provider_message_id IS NULL AND sent_at IS NULL
+        AND retry_expires_at>$2::timestamptz AND retry_expires_at>now()`,
+      [message.id,due,this.workerId,message.attempts]);
+    return result.rowCount===1;
+  }
+
+  async listDueSafeTextRetries() {
+    // Only explicitly requeued messages; never reclaim arbitrary in-flight rows.
+    const result=await this.pool.query(`SELECT m.id FROM whatsapp_messages m
+      JOIN whatsapp_sessions s ON s.id=m.session_id AND s.organization_id=m.organization_id
+      WHERE m.direction='outbound' AND m.message_type='text' AND m.status='queued'
+        AND m.retry_pending=true AND m.next_attempt_at<=now() AND m.retry_expires_at>now()
+        AND m.provider_message_id IS NULL AND m.sent_at IS NULL AND m.attempts<m.max_attempts
+        AND s.worker_id=$1 AND s.status='connected' AND s.deleted_at IS NULL
+        AND s.worker_lease_expires_at>now()
+      ORDER BY m.next_attempt_at LIMIT 20`,[this.workerId]);
+    return result.rows;
+  }
+
+  async expireSafeTextRetries() {
+    await this.pool.query(`UPDATE whatsapp_messages m
+      SET status='failed',retry_pending=false,failed_at=now(),updated_at=now(),
+          last_error='Safe retry deadline expired before dispatch'
+      FROM whatsapp_sessions s WHERE m.session_id=s.id AND m.organization_id=s.organization_id
+        AND s.worker_id=$1 AND m.direction='outbound' AND m.status='queued'
+        AND m.retry_pending=true AND m.retry_expires_at<=now()
+        AND m.provider_message_id IS NULL AND m.sent_at IS NULL`,[this.workerId]);
   }
 
   async saveInboundMessage(sessionId, message) {
@@ -779,21 +816,22 @@ export class SessionStore {
     await this.pool.query(
       `UPDATE whatsapp_messages
        SET status = 'sent', provider_message_id = $1, sent_at = now(),
-           last_error = NULL, bull_job_id = NULL, updated_at = now()
-       WHERE id = $2 AND worker_id = $3`,
+           last_error = NULL, bull_job_id = NULL, retry_pending=false, updated_at = now()
+       WHERE id = $2 AND worker_id = $3 AND status='claimed'`,
       [providerMessageId, messageId, this.workerId],
     );
   }
 
   async markMessageFailed(messageId, error) {
     const message = String(error?.message ?? error).slice(0, 2000);
-    await this.pool.query(
+    const changed=await this.pool.query(
       `UPDATE whatsapp_messages
        SET status = 'failed', last_error = $1, failed_at = now(),
-           bull_job_id = NULL, updated_at = now()
-       WHERE id = $2 AND worker_id = $3`,
+           bull_job_id = NULL, retry_pending=false, updated_at = now()
+       WHERE id = $2 AND worker_id = $3 AND status='claimed' AND provider_message_id IS NULL AND sent_at IS NULL`,
       [message, messageId, this.workerId],
     );
+    if(!changed.rowCount)return;
 
     const context = await this.pool.query(
       `SELECT m.organization_id, m.session_id, m.recipient_phone, m.message_type,
