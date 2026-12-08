@@ -1,0 +1,52 @@
+name: Activate registration analytics dashboard
+on:
+  push:
+    branches: [feat/registration-analytics-20261207]
+    paths: ['.github/workflows/relaywa-publish-registration-dashboard.yml']
+permissions:
+  contents: read
+concurrency:
+  group: relaywa-live-web-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.head_commit.message == 'ops activate verified registration analytics dashboard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Activate verified candidate and check live asset
+        run: |
+          node --input-type=module <<'NODE'
+          const previous='34656524-fc93-4af4-85f0-7bcbb9131bdd',candidate='30cdafa7-2798-4988-a61a-cbeb5936673b';
+          const root='https://api.cloudflare.com/client/v4/accounts/'+process.env.CLOUDFLARE_ACCOUNT_ID+'/workers/scripts/relaywa-web';
+          const headers={authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN,'content-type':'application/json'};
+          async function cf(path,opts={}){const r=await fetch(root+path,{...opts,headers:{...headers,...opts.headers},signal:AbortSignal.timeout(30000)});const j=await r.json();if(!r.ok||!j.success)throw Error(path+' HTTP '+r.status+' '+JSON.stringify(j.errors?.map(x=>x.code)));return j.result}
+          async function live(){const d=await cf('/deployments'),v=d.deployments?.[0]?.versions;if(v?.length!==1||v[0].percentage!==100)throw Error('Unexpected traffic split');return v[0].version_id}
+          async function set(id,msg){await cf('/deployments',{method:'POST',body:JSON.stringify({strategy:'percentage',versions:[{version_id:id,percentage:100}],annotations:{'workers/message':msg}})});if(await live()!==id)throw Error('Activation mismatch')}
+          if(await live()!==previous)throw Error('Live version drift');
+          const v=await cf('/versions/'+candidate);if(v.id!==candidate)throw Error('Staged candidate missing');
+          let switched=false;
+          try{
+           switched=true;await set(candidate,'Registration analytics dashboard release');
+           let verified=false;
+           for(let i=0;i<5;i++){
+            const r=await fetch('https://platform.relaywa.com/_next/static/chunks/page-traffic-20261013-v1.js?releaseCheck='+Date.now(),{headers:{'cache-control':'no-cache'},signal:AbortSignal.timeout(12000)});
+            const s=await r.text();
+            if(r.ok&&s.includes('RELAYWA_REGISTRATION_REPORT_V1')&&s.includes('New workspace conversion')&&s.includes('RELAYWA_PLATFORM_STATS_UI_V1')){verified=true;break}
+            await new Promise(r=>setTimeout(r,2000));
+           }
+           if(!verified)throw Error('Dashboard asset missing registration or previous statistics markers');
+           for(const url of ['https://platform.relaywa.com/platform','https://relaywa.com/register','https://relaywa.com/']){
+            const r=await fetch(url,{headers:{'user-agent':'RelayWA-AnalyticsSmoke',accept:'text/html','cookie':'relaywa_analytics_optout=1'},signal:AbortSignal.timeout(15000)});
+            if(!r.ok)throw Error('Page unavailable '+url+' '+r.status);await r.arrayBuffer();
+           }
+           const h=await fetch('https://api.relaywa.com/api/health',{signal:AbortSignal.timeout(10000)});if(!h.ok)throw Error('API health failed');
+           const a=await fetch('https://api.relaywa.com/api/platform/website-traffic?days=30',{signal:AbortSignal.timeout(10000)});if(a.status!==401)throw Error('Admin access boundary failed '+a.status);
+           console.log('DASHBOARD_LIVE_VERIFIED '+candidate);
+          }catch(e){console.error('VERIFICATION_FAILED',e.message);if(switched&&await live()===candidate)await set(previous,'Rollback failed registration dashboard verification');throw e}
+          NODE
