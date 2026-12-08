@@ -79,6 +79,9 @@ export async function runFailoverCycle(driver){
    // Transfer must persist this phase in the SAME database transaction.
    phase='ownership_transferred';
    await fence();
+   const recovery=await driver.authorizeTargetRecovery(incident,plan);
+   check(recovery?.committed===true&&recovery.count===plan.sessions.length&&recovery.leaseMs===45000,'Recovery lease unverified');
+   await fence();
    await driver.startTarget(incident,plan,moved);
    await advance('target_started',{});
    const health=await driver.verifyTarget(incident,plan);
