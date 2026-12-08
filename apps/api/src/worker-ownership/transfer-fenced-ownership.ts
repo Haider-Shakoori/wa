@@ -9,6 +9,10 @@ type Incident={id:string;host_key:string;source_instance:string;target_instance:
 const check=(v:unknown,m:string)=>{if(!v)throw Error(m)};
 const epoch=(s:string)=>/^(0|[1-9][0-9]{0,18})$/.test(s)&&BigInt(s)<9223372036854775807n;
 export async function transferFencedOwnership(c:PoolClient,incidentId:string,host:string,targetWorker:string,moves:Move[]){
+ // Serialize ownership transfer against new lifecycle admissions.
+ await c.query("SELECT pg_advisory_xact_lock(hashtextextended('relaywa-dynamic-admission',0))");
+ const admission=await c.query("SELECT 1 FROM relaywa_runtime_admission WHERE id='global' AND accepting FOR UPDATE");
+ check(admission.rowCount===0,'Close runtime admission before ownership transfer');
  const result=await c.query<Incident>('SELECT * FROM relaywa_failover_incidents WHERE id=$1 AND host_key=$2 FOR UPDATE',[incidentId,host]);
  const i=result.rows[0];
  check(i&&i.phase==='auth_ready'&&!i.completed_at&&!i.manual_recovery_required,'Incident not eligible for transfer');
