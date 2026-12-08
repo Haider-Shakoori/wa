@@ -29,7 +29,7 @@ jobs:
       - name: Verify handoff serialization in disposable PostgreSQL
         env:
           RELAYWA_OWNERSHIP_TEST_DATABASE_URL: postgresql://ownership_test:ownership_test@127.0.0.1:5432/relaywa_ownership_test
-        run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs apps/api/test/failover-incident.test.mjs apps/api/test/fenced-acquisition.test.mjs apps/api/test/initial-primary-enrollment.test.mjs
+        run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs apps/api/test/failover-incident.test.mjs apps/api/test/fenced-acquisition.test.mjs apps/api/test/initial-primary-enrollment.test.mjs apps/api/test/coordinator-role.test.mjs
 
       - name: Verify cold auth handoff using synthetic files only
         run: node --test ops/relaywa-edge-worker/cold-auth-handoff.test.mjs ops/relaywa-edge-worker/migrate-legacy-auth.test.mjs
@@ -56,7 +56,7 @@ jobs:
         run: node --test apps/api/test/fenced-dispatch-routing.test.mjs
 
       - name: Validate read-only host observation
-        run: node --test ops/relaywa-edge-worker/host-observation.test.mjs ops/relaywa-edge-worker/operational-host-adapter.test.mjs ops/relaywa-edge-worker/production-readiness.test.mjs
+        run: node --test ops/relaywa-edge-worker/host-observation.test.mjs ops/relaywa-edge-worker/operational-host-adapter.test.mjs ops/relaywa-edge-worker/production-readiness.test.mjs ops/relaywa-edge-worker/coordinator-secrets.test.mjs
 
   docker-rehearsal:
     runs-on: ubuntu-latest
