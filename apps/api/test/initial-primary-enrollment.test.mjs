@@ -10,6 +10,7 @@ async function load(name){
 }
 const {bindInitialPrimary,authorizeInitialPrimaryRecovery}=await load('initial-primary-enrollment');
 const {enrollFencedInstance}=await load('enroll-fenced-instance');
+const {setRuntimeAdmission,requestDynamicLifecycle,listDynamicAssignments}=await load('dynamic-runtime-admission');
 const url=process.env.RELAYWA_OWNERSHIP_TEST_DATABASE_URL;
 test('initial cutover requires exact inventory, preserves historical work and isolates logged-out session',{skip:!url},async()=>{
  const parsed=new URL(url);assert.equal(parsed.pathname,'/relaywa_ownership_test');assert.ok(['localhost','127.0.0.1'].includes(parsed.hostname));
@@ -18,8 +19,8 @@ test('initial cutover requires exact inventory, preserves historical work and is
  await c.query('BEGIN');await c.query('SET LOCAL search_path=pg_temp,pg_catalog');
  await c.query(`CREATE TEMP TABLE whatsapp_sessions(id text PRIMARY KEY,organization_id text,worker_id text,engine text,status text,deleted_at timestamptz,worker_lease_expires_at timestamptz,updated_at timestamptz);
  CREATE TEMP TABLE whatsapp_messages(id text PRIMARY KEY,session_id text,direction text,status text,attempts bigint);
- CREATE TEMP TABLE whatsapp_session_commands(id text PRIMARY KEY,session_id text,status text,attempts bigint);`);
- for(const name of ['057_worker_ownership_foundation.sql','058_worker_claim_epochs.sql','059_runtime_instance_identity.sql','063_primary_enrollment.sql']){
+ CREATE TEMP TABLE whatsapp_session_commands(id text PRIMARY KEY,session_id text,organization_id text,command text,status text,attempts bigint DEFAULT 0);`);
+ for(const name of ['057_worker_ownership_foundation.sql','058_worker_claim_epochs.sql','059_runtime_instance_identity.sql','063_primary_enrollment.sql','064_dynamic_runtime_admission.sql']){
   const migration=(await readFile(new URL('../migrations/'+name,import.meta.url),'utf8')).replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS');
   await c.query(migration);
  }
@@ -55,6 +56,26 @@ test('initial cutover requires exact inventory, preserves historical work and is
  await assert.rejects(()=>authorizeInitialPrimaryRecovery(c,result.enrollmentId),/already authorized/);
  assert.equal((await c.query('SELECT count(*)::int n FROM whatsapp_sessions WHERE worker_lease_expires_at>clock_timestamp()')).rows[0].n,1);
  assert.deepEqual((await c.query('SELECT status,attempts,claim_ownership_epoch FROM whatsapp_messages')).rows,[{status:'claimed',attempts:'1',claim_ownership_epoch:null}]);
+ // No assignment until the host explicitly opens admission.
+ const fresh=randomUUID();
+ await c.query("INSERT INTO whatsapp_sessions(id,organization_id,engine,status) VALUES($1,$2,'baileys','pending')",[fresh,organizationId]);
+ await assert.rejects(()=>requestDynamicLifecycle(c,organizationId,fresh,'connect',randomUUID()),/admission is closed/);
+ await setRuntimeAdmission(c,instanceId,true);
+ await assert.rejects(()=>requestDynamicLifecycle(c,randomUUID(),fresh,'connect',randomUUID()),/Session not found/);
+ await assert.rejects(()=>requestDynamicLifecycle(c,organizationId,inactive,'restart',randomUUID()),/Runtime recovery required/);
+ await requestDynamicLifecycle(c,organizationId,fresh,'connect',randomUUID());
+ await requestDynamicLifecycle(c,organizationId,inactive,'connect',randomUUID());
+ await assert.rejects(()=>requestDynamicLifecycle(c,organizationId,fresh,'connect',randomUUID()),/already pending/);
+ const assigned=await listDynamicAssignments(c,instanceId,workerId);
+ assert.equal(assigned.length,2);
+ assert.equal(assigned.find(s=>s.id===fresh).ownership_epoch,'1');
+ assert.equal(assigned.find(s=>s.id===inactive).ownership_epoch,'2');
+ assert.ok(assigned.every(s=>s.status==='connecting'&&s.ownership_instance_id===instanceId));
+ assert.deepEqual(await listDynamicAssignments(c,randomUUID(),workerId),[]);
+ assert.equal((await c.query("SELECT count(*)::int n FROM whatsapp_session_commands WHERE command='connect' AND status='queued'")).rows[0].n,2);
+ await setRuntimeAdmission(c,instanceId,false);
+ await assert.rejects(()=>requestDynamicLifecycle(c,organizationId,active,'logout',randomUUID()),/admission is closed/);
+ assert.equal((await c.query("SELECT count(*)::int n FROM relaywa_inactive_session_dispositions")).rows[0].n,1);
  await c.query('ROLLBACK');
  }finally{await c.end()}
 });
