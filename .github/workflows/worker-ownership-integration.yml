@@ -32,7 +32,7 @@ jobs:
         run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs apps/api/test/failover-incident.test.mjs apps/api/test/fenced-acquisition.test.mjs apps/api/test/initial-primary-enrollment.test.mjs
 
       - name: Verify cold auth handoff using synthetic files only
-        run: node --test ops/relaywa-edge-worker/cold-auth-handoff.test.mjs
+        run: node --test ops/relaywa-edge-worker/cold-auth-handoff.test.mjs ops/relaywa-edge-worker/migrate-legacy-auth.test.mjs
 
       - name: Exercise failover coordinator with simulated worker and database failures
         run: node --test ops/relaywa-edge-worker/failover-coordinator.test.mjs
