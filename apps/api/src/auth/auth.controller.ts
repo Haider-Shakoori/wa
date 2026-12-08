@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Redirect, Req, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { registrationPath } from './registration-analytics';
 import { AdaptiveLoginProtectionService } from './adaptive-login-protection.service';
 import type { Request } from 'express';
 import { GithubExchangeDto, GoogleAuthDto, LoginDto, RegisterDto, MfaVerifyDto, MfaCodeDto } from './auth.dto';
@@ -43,6 +44,7 @@ export class AuthController {
   google(@Body() body: GoogleAuthDto,@Req() request: Request) {
     return this.auth.google(body,{
       ip:request.ip,userAgent:request.headers['user-agent']??undefined,
+      registrationIntent:registrationPath(request.headers.referer),
     });
   }
 
