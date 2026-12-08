@@ -1,3 +1,4 @@
+import { PreSendUnavailableError } from './outbound-retry-policy.js';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
@@ -162,7 +163,7 @@ export class BaileysSessionManager {
 
   async sendText(sessionId, message) {
     const socket = this.sockets.get(sessionId);
-    if (!socket) throw new Error('Session socket is not active');
+    if (!socket) throw new PreSendUnavailableError();
 
     const result = await socket.sendMessage(message.recipient_jid, {
       text: message.text_body,
