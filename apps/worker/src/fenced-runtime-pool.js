@@ -1,6 +1,7 @@
 // One manager per session generation. No promotion, implicit replacement,
 // or shared auth-state handoff. The host must fence the old process first.
 import {createScopedRuntimeStore} from './scoped-runtime-store.js';
+import {safeTextRetryAt} from './outbound-retry-policy.js';
 import {captureOwnership} from './runtime-ownership-grant.js';
 export class FencedRuntimePool {
  #entries=new Map();
@@ -41,17 +42,61 @@ export class FencedRuntimePool {
      return await entry.manager[action](id,options);
    }finally{entry.busy=false}
  }
+ async #send(entry,id,row,uploaded){
+   return entry.scoped.runMessage(row,async store=>{
+     if(entry.retiring)throw Error('Runtime retiring');
+     // Only a typed pre-provider failure can be retried. Network errors
+     // after provider invocation leave delivery uncertain, never replay.
+     try{
+       if(row.retry_expires_at&&!(Date.parse(row.retry_expires_at)>Date.now())){
+         await store.markMessageFailed(row.id,new Error('Message deadline expired before dispatch'));
+         return {status:'expired'};
+       }
+       const result=row.message_type==='text'?await entry.manager.sendText(id,row):
+         ['image','video','audio','document'].includes(row.message_type)?await entry.manager.sendMedia(id,row,uploaded):
+         await entry.manager.sendAction(id,row);
+       return {status:'sent',result};
+     }catch(error){
+       const due=process.env.SAFE_OUTBOUND_RETRIES_ENABLED==='true'?safeTextRetryAt(row,error):null;
+       if(due&&await store.scheduleSafeTextRetry(row,due))return {status:'retrying'};
+       // No blind failure update for ambiguous provider outcomes. Leave the
+       // existing claim for operator reconciliation.
+       throw error;
+     }
+   });
+ }
  async dispatch(row,uploaded){
    const id=row?.session_id,entry=this.#entry(id);
    if(entry.busy)throw Error('Runtime operation in progress');
    entry.busy=true;
+   try{return await this.#send(entry,id,row,uploaded)}
+   finally{entry.busy=false}
+ }
+ async pollOnce(id){
+   const entry=this.#entry(id);
+   if(entry.busy)return {status:'busy'};
+   entry.busy=true;
    try{
-     return await entry.scoped.runMessage(row,()=>{
-       if(entry.retiring)throw Error('Runtime retiring');
-       if(row.message_type==='text')return entry.manager.sendText(id,row);
-       if(['image','video','audio','document'].includes(row.message_type))return entry.manager.sendMedia(id,row,uploaded);
-       return entry.manager.sendAction(id,row);
-     });
+     const command=await entry.scoped.claimCommand();
+     if(command){
+       try{if(!['connect','restart','logout'].includes(command.command))throw Error('Unsupported lifecycle command');await entry.scoped.assertOwnership();await entry.manager[command.command](id)}
+       catch(error){await entry.scoped.completeCommand(command,error);return {status:'command-failed'}}
+       await entry.scoped.completeCommand(command);
+       return {status:'command-completed'};
+     }
+     const row=await entry.scoped.claimMessage();
+     if(!row)return {status:'idle'};
+     return await this.#send(entry,id,row);
+   }finally{entry.busy=false}
+ }
+ async dispatchById(id,messageId,uploaded){
+   const entry=this.#entry(id);
+   if(entry.busy)return {status:'busy'};
+   entry.busy=true;
+   try{
+     const row=await entry.scoped.claimMessage(messageId);
+     if(!row)return {status:'unavailable'};
+     return await this.#send(entry,id,row,uploaded);
    }finally{entry.busy=false}
  }
  // This local retirement is NOT physical process fencing. It prevents new
