@@ -29,4 +29,4 @@ jobs:
       - name: Verify handoff serialization in disposable PostgreSQL
         env:
           RELAYWA_OWNERSHIP_TEST_DATABASE_URL: postgresql://ownership_test:ownership_test@127.0.0.1:5432/relaywa_ownership_test
-        run: node --test apps/api/test/worker-ownership-foundation.test.mjs
+        run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs
