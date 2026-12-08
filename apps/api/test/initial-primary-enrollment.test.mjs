@@ -19,7 +19,7 @@ test('initial cutover requires exact inventory, preserves historical work and is
  await c.query(`CREATE TEMP TABLE whatsapp_sessions(id text PRIMARY KEY,organization_id text,worker_id text,engine text,status text,deleted_at timestamptz,worker_lease_expires_at timestamptz,updated_at timestamptz);
  CREATE TEMP TABLE whatsapp_messages(id text PRIMARY KEY,session_id text,direction text,status text,attempts bigint);
  CREATE TEMP TABLE whatsapp_session_commands(id text PRIMARY KEY,session_id text,status text,attempts bigint);`);
- for(const name of ['057_worker_ownership_foundation.sql','058_claim_ownership_epoch.sql','059_runtime_instance_identity.sql','063_primary_enrollment.sql']){
+ for(const name of ['057_worker_ownership_foundation.sql','058_worker_claim_epochs.sql','059_runtime_instance_identity.sql','063_primary_enrollment.sql']){
   const migration=(await readFile(new URL('../migrations/'+name,import.meta.url),'utf8')).replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS');
   await c.query(migration);
  }
