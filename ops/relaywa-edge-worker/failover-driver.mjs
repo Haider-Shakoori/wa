@@ -1,0 +1,97 @@
+// Staged coordinator composition. No daemon, auto-enrollment or production
+// settings. A privileged launcher must supply independently verified host
+// inventory, supervisor controls, routes, key material and runtime manifests.
+import {createHash} from 'node:crypto';
+import {join} from 'node:path';
+import {createHostLock} from './host-failover-lock.mjs';
+import {createDockerFence} from './docker-fence.mjs';
+import {moveColdAuthState,inspectColdAuthHandoff} from './cold-auth-handoff.mjs';
+import {createEncryptedAuthBackup} from './encrypted-auth-backup.mjs';
+import {runFailoverCycle} from './failover-coordinator.mjs';
+const check=(ok,m)=>{if(!ok)throw Error(m)};
+function stableId(incident,session,kind){
+ const h=createHash('sha256').update(JSON.stringify([incident,session,kind])).digest('hex').slice(0,32);
+ return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
+}
+export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,host,backupKey,executeDocker,now=Date.now}){
+ check(typeof db?.transaction==='function'&&Buffer.isBuffer(backupKey)&&backupKey.length===32,'Coordinator database and backup key required');
+ check(typeof host?.observe==='function'&&typeof host?.verifySupervisors==='function'&&typeof host?.prepareTarget==='function'&&typeof host?.startTarget==='function'&&typeof host?.verifyTarget==='function','Verified host launcher required');
+ const lock=createHostLock(lockPath);
+ const docker=createDockerFence({source:inventory.source,target:inventory.target,
+  verifyHostLock:()=>lock.verify(),verifySupervisors:host.verifySupervisors,execute:executeDocker});
+ const tx=fn=>db.transaction(fn);
+ const movedRoots=new Map();
+ const sourceRoots=Object.freeze({...inventory.sourceRoots}),targetRoots=Object.freeze({...inventory.targetRoots});
+ async function verifyFence(incident,plan){return docker.verifyFence(incident,plan)}
+ async function authInput(incident,plan,session){
+  check(plan.sessions.some(s=>s.sessionId===session.sessionId&&s.epoch===session.epoch&&s.engine===session.engine),'Unplanned auth handover');
+  const handoffId=stableId(incident,session.sessionId,'handoff');
+  return {handoffId,sessionId:session.sessionId,sourceWorker:plan.sourceWorker,targetWorker:plan.targetWorker,sourceEpoch:session.epoch,engine:session.engine,
+   sourceRoot:sourceRoots[session.engine],targetRoot:targetRoots[session.engine],
+   verifyFence:async binding=>{
+    check(binding.handoffId===handoffId,'Auth fence binding mismatch');
+    const proof=await verifyFence(incident,plan);
+    return {handoffId,sourceStopped:proof.sourceStopped,sourceRestartBlocked:proof.sourceRestartBlocked,targetStopped:proof.targetRuntimeStopped,exclusiveLockHeld:proof.exclusiveLockHeld};
+   }};
+ }
+ const driver={
+  now,withHostLock:fn=>lock.withHostLock(fn),
+  observe:async()=>{
+   check(await lock.verify(),'Host lock lost');
+   return host.observe();
+  },
+  beginIncident:plan=>tx(c=>journal.beginFailoverIncident(c,hostKey,plan)),
+  recordPhase:(incident,previous,next,evidence)=>tx(c=>journal.recordFailoverPhase(c,incident,previous,next,evidence)),
+  establishFence:(incident,plan)=>docker.establishFence(incident,plan),
+  verifyFence,
+  async verifyEncryptedBackup(incident,plan){
+   const refs=[];
+   for(const session of plan.sessions){
+    const name=session.engine==='baileys'?session.sessionId:'session-'+session.sessionId;
+    const result=await createEncryptedAuthBackup({authRoot:join(sourceRoots[session.engine],name),backupRoot:inventory.backupRoot,backupId:stableId(incident,session.sessionId,'backup'),key:backupKey,verifyFence:async()=>Boolean(await verifyFence(incident,plan))});
+    check(result.verified===true,'Session backup not verified');
+    refs.push([session.sessionId,result.reference]);
+   }
+   return {verified:true,reference:'cohort:'+createHash('sha256').update(JSON.stringify(refs)).digest('hex')};
+  },
+  async moveAuth(incident,plan,session){
+   const input=await authInput(incident,plan,session);
+   const result=await moveColdAuthState(input);
+   movedRoots.set(session.sessionId,result.authRoot);
+   return {verified:true,sessionId:session.sessionId,reference:result.authReference};
+  },
+  recordAuthMove:(incident,sessionId,reference)=>tx(c=>journal.recordFailoverAuthMove(c,incident,sessionId,reference)),
+  async transferOwnership(incident,plan,moves){
+   await verifyFence(incident,plan);
+   // Re-verify every cold move against its persisted integrity record before
+   // committing. Never depend only on transient process memory.
+   for(const session of plan.sessions){
+    const input=await authInput(incident,plan,session);
+    const r=await inspectColdAuthHandoff(input);
+    check(r.state==='moved-verified'&&moves.some(m=>m.sessionId===session.sessionId&&m.reference===r.authReference),'Auth transfer integrity not verified');
+   }
+   // Prepare the stopped target's private manifest and explicit API route
+   // before authorizing a lease. The host adapter must not launch anything.
+   const manifest=plan.sessions.map(s=>({id:s.sessionId,organization_id:s.organizationId,worker_id:plan.targetWorker,ownership_instance_id:plan.targetInstance,ownership_epoch:(BigInt(s.epoch)+1n).toString(),engine:s.engine,status:'reconnecting',authRoot:movedRoots.get(s.sessionId)}));
+   const prepared=await host.prepareTarget(incident,plan,manifest);
+   check(prepared?.verified===true,'Target manifest or route not verified');
+   await verifyFence(incident,plan);
+   const r=await tx(c=>transfer.transferFencedOwnership(c,incident,hostKey,plan.targetWorker,moves));
+   return {...r,committed:true};
+  },
+  async authorizeTargetRecovery(incident,plan){
+   await verifyFence(incident,plan);
+   const r=await tx(c=>transfer.authorizeTargetRecovery(c,incident,hostKey,plan.targetWorker));
+   return {...r,committed:true};
+  },
+  async startTarget(incident,plan,moves){
+   await verifyFence(incident,plan);
+   const r=await host.startTarget(incident,plan,moves);
+   check(r?.started===true,'Target launch not confirmed');
+  },
+  verifyTarget:(incident,plan)=>host.verifyTarget(incident,plan),
+  finishIncident:incident=>tx(c=>journal.finishFailoverIncident(c,incident)),
+  requireManualRecovery:incident=>tx(c=>journal.requireFailoverManualRecovery(c,incident))
+ };
+ return Object.freeze({run:()=>runFailoverCycle(driver)});
+}
