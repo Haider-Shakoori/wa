@@ -49,7 +49,7 @@ export function GoogleSignIn({ destination, preservePlan = false }: { destinatio
           try {
             const result = await api<any>('/auth/google',undefined,{
               method:'POST',
-              body:JSON.stringify({credential:response.credential}),
+              body:JSON.stringify({credential:response.credential,...(preservePlan?{registrationIntent:true}:{})}),
             });
             if (result.mfaRequired && result.mfaTicket) {
               sessionStorage.setItem('relaywa_platform_mfa_ticket',result.mfaTicket);
