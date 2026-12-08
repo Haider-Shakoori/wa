@@ -11,7 +11,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'ops: run guarded RelayWA D1 analytics import'
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'ops: run guarded RelayWA D1 analytics import'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
