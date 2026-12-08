@@ -63,7 +63,20 @@ export async function createEncryptedAuthBackup({authRoot,backupRoot,backupId,ke
   child=spawn('/usr/bin/tar',['--format=pax','-C',source,'-cf','-','.'],{stdio:['ignore','pipe','ignore']});
   done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>code===0?resolve():reject(Error('Cold archive process failed')))});done.catch(()=>{});
   // Stream after the header; do not close fd until tag and fsync complete.
-  await pipeline(child.stdout,digestStream(hash,maxBytes),cipher,fd.createWriteStream({autoClose:false,start:headerSize}));
+  // FileHandle.createWriteStream({autoClose:false}) can retain a reference
+  // that blocks close(). Use explicit positional writes and handle short writes.
+  let offset=headerSize;
+  const sink=new Writable({write(chunk,_encoding,callback){
+   (async()=>{
+    let written=0;
+    while(written<chunk.length){
+     const r=await fd.write(chunk,written,chunk.length-written,offset);
+     check(r.bytesWritten>0,'Short encrypted archive write');
+     written+=r.bytesWritten;offset+=r.bytesWritten;
+    }
+   })().then(()=>callback(),callback);
+  }});
+  await pipeline(child.stdout,digestStream(hash,maxBytes),cipher,sink);
   await done;
   const st=await fd.stat();await fd.write(cipher.getAuthTag(),0,tagSize,st.size);await fd.sync();await fd.close();fd=undefined;
   const expected=hash.digest('hex'),verified=await verifyEncryptedAuthBackup(tmp,secret,{maxBytes});
