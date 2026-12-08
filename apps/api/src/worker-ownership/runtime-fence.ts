@@ -18,16 +18,20 @@ export async function lockRuntimeOwnership(c:PoolClient,g:OwnershipGrant,require
  const r=await c.query(`SELECT id FROM whatsapp_sessions
  WHERE id::text=$1 AND organization_id::text=$2 AND worker_id=$3
  AND ownership_epoch=$4::bigint AND deleted_at IS NULL
- AND (NOT $5::boolean OR worker_lease_expires_at>now())
- FOR UPDATE`,[g.sessionId,g.organizationId,g.workerId,g.epoch,requireLiveLease]);
- return r.rowCount===1;
+ FOR UPDATE`,[g.sessionId,g.organizationId,g.workerId,g.epoch]);
+ if(r.rowCount!==1)return false;
+ if(!requireLiveLease)return true;
+ // Evaluate wall clock only after the lock has been acquired. A transaction
+ // timestamp or an expression evaluated before waiting for a lock is stale.
+ const lease=await c.query('SELECT 1 FROM whatsapp_sessions WHERE id::text=$1 AND worker_lease_expires_at>clock_timestamp()',[g.sessionId]);
+ return lease.rowCount===1;
 }
 export async function renewOwnedSession(c:PoolClient,g:OwnershipGrant,leaseMs:number){
  if(!Number.isSafeInteger(leaseMs)||leaseMs<1000||leaseMs>45000)return false;
  if(!await lockRuntimeOwnership(c,g))return false;
- const r=await c.query(`UPDATE whatsapp_sessions SET worker_lease_expires_at=now()+($5::int*interval '1 millisecond'),
- last_heartbeat_at=now(),updated_at=now()
- WHERE id::text=$1 AND organization_id::text=$2 AND worker_id=$3 AND ownership_epoch=$4::bigint`,[g.sessionId,g.organizationId,g.workerId,g.epoch,leaseMs]);
+ const r=await c.query(`UPDATE whatsapp_sessions SET worker_lease_expires_at=clock_timestamp()+($5::int*interval '1 millisecond'),
+ last_heartbeat_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id::text=$1 AND organization_id::text=$2 AND worker_id=$3 AND ownership_epoch=$4::bigint AND worker_lease_expires_at>clock_timestamp()`,[g.sessionId,g.organizationId,g.workerId,g.epoch,leaseMs]);
  return r.rowCount===1;
 }
 // The caller supplies the existing authorized queue transition (including
