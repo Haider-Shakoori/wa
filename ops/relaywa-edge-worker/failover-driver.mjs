@@ -16,7 +16,7 @@ function stableId(incident,session,kind){
 export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,admission,host,backupKey,backupKeyReference,executeDocker,now=Date.now}){
  check(typeof db?.transaction==='function'&&Buffer.isBuffer(backupKey)&&backupKey.length===32&&typeof backupKeyReference==='string'&&/^[a-zA-Z0-9._:-]{1,160}$/.test(backupKeyReference),'Coordinator database, backup key and key reference required');
  check(typeof host?.observe==='function'&&typeof host?.verifySupervisors==='function'&&typeof host?.prepareTarget==='function'&&typeof host?.verifyTarget==='function','Verified host launcher required');
- check(typeof admission?.setRuntimeAdmission==='function','Admission control required');
+ check(typeof admission?.closeAdmissionForHandoff==='function'&&typeof admission?.openAdmissionAfterHandoff==='function','Admission control required');
  const lock=createHostLock(lockPath);
  const docker=createDockerFence({source:inventory.source,target:inventory.target,
   verifyHostLock:()=>lock.verify(),verifySupervisors:host.verifySupervisors,execute:executeDocker});
@@ -49,7 +49,7 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
    // Close admission and reserve the incident in a single transaction.
    // A failed reservation rolls back the closure; a crash after commit
    // leaves admission closed until supervised recovery.
-   await admission.setRuntimeAdmission(c,plan.sourceInstance,false);
+   await admission.closeAdmissionForHandoff(c,plan);
    return journal.beginFailoverIncident(c,hostKey,plan);
   }),
   recordPhase:(incident,previous,next,evidence)=>tx(c=>journal.recordFailoverPhase(c,incident,previous,next,evidence)),
@@ -110,8 +110,9 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
   },
   finishIncident:incident=>tx(async c=>{
    check(completedTarget?.incident===incident&&await lock.verify(),'Target verification or host lock missing');
+   await c.query("SELECT pg_advisory_xact_lock(hashtextextended('relaywa-dynamic-admission',0))");
    await journal.finishFailoverIncident(c,incident);
-   await admission.setRuntimeAdmission(c,completedTarget.instanceId,true);
+   await admission.openAdmissionAfterHandoff(c,incident,completedTarget.instanceId);
   }),
   requireManualRecovery:incident=>tx(c=>journal.requireFailoverManualRecovery(c,incident))
  };
