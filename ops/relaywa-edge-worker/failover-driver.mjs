@@ -7,7 +7,7 @@ import {createHostLock} from './host-failover-lock.mjs';
 import {createDockerFence} from './docker-fence.mjs';
 import {moveColdAuthState,inspectColdAuthHandoff} from './cold-auth-handoff.mjs';
 import {createEncryptedAuthBackup} from './encrypted-auth-backup.mjs';
-import {runFailoverCycle} from './failover-coordinator.mjs';
+import {runFailoverCycle,runSupervisedFailbackCycle} from './failover-coordinator.mjs';
 const check=(ok,m)=>{if(!ok)throw Error(m)};
 function stableId(incident,session,kind){
  const h=createHash('sha256').update(JSON.stringify([incident,session,kind])).digest('hex').slice(0,32);
@@ -22,12 +22,14 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
  const tx=fn=>db.transaction(fn);
  const movedRoots=new Map();
  const sourceRoots=Object.freeze({...inventory.sourceRoots}),targetRoots=Object.freeze({...inventory.targetRoots});
+ const sessionSourceRoots=Object.freeze({...inventory.sessionSourceRoots});
+ const sourceFor=session=>sessionSourceRoots[session.sessionId]??sourceRoots[session.engine];
  async function verifyFence(incident,plan){return docker.verifyFence(incident,plan)}
  async function authInput(incident,plan,session){
   check(plan.sessions.some(s=>s.sessionId===session.sessionId&&s.epoch===session.epoch&&s.engine===session.engine),'Unplanned auth handover');
   const handoffId=stableId(incident,session.sessionId,'handoff');
   return {handoffId,sessionId:session.sessionId,sourceWorker:plan.sourceWorker,targetWorker:plan.targetWorker,sourceEpoch:session.epoch,engine:session.engine,
-   sourceRoot:sourceRoots[session.engine],targetRoot:targetRoots[session.engine],
+   sourceRoot:sourceFor(session),targetRoot:targetRoots[session.engine],
    verifyFence:async binding=>{
     check(binding.handoffId===handoffId,'Auth fence binding mismatch');
     const proof=await verifyFence(incident,plan);
@@ -36,6 +38,7 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
  }
  const driver={
   now,withHostLock:fn=>lock.withHostLock(fn),
+  verifyFailbackApproval:async(approval,snapshot)=>typeof host.verifyFailbackApproval==='function'&&await lock.verify()&&await host.verifyFailbackApproval(approval,snapshot)===true,
   observe:async()=>{
    check(await lock.verify(),'Host lock lost');
    return host.observe();
@@ -48,7 +51,7 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
    const refs=[];
    for(const session of plan.sessions){
     const name=session.engine==='baileys'?session.sessionId:'session-'+session.sessionId;
-    const result=await createEncryptedAuthBackup({authRoot:join(sourceRoots[session.engine],name),backupRoot:inventory.backupRoot,backupId:stableId(incident,session.sessionId,'backup'),key:backupKey,verifyFence:async()=>Boolean(await verifyFence(incident,plan))});
+    const result=await createEncryptedAuthBackup({authRoot:join(sourceFor(session),name),backupRoot:inventory.backupRoot,backupId:stableId(incident,session.sessionId,'backup'),key:backupKey,verifyFence:async()=>Boolean(await verifyFence(incident,plan))});
     check(result.verified===true,'Session backup not verified');
     refs.push([session.sessionId,result.reference]);
    }
@@ -97,5 +100,5 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
   finishIncident:incident=>tx(c=>journal.finishFailoverIncident(c,incident)),
   requireManualRecovery:incident=>tx(c=>journal.requireFailoverManualRecovery(c,incident))
  };
- return Object.freeze({run:()=>runFailoverCycle(driver)});
+ return Object.freeze({run:()=>runFailoverCycle(driver),runSupervisedFailback:approval=>runSupervisedFailbackCycle(driver,approval)});
 }
