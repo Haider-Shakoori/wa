@@ -33,3 +33,6 @@ jobs:
 
       - name: Verify cold auth handoff using synthetic files only
         run: node --test ops/relaywa-edge-worker/cold-auth-handoff.test.mjs
+
+      - name: Exercise failover coordinator with simulated worker and database failures
+        run: node --test ops/relaywa-edge-worker/failover-coordinator.test.mjs
