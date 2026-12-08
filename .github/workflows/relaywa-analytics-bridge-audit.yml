@@ -82,5 +82,27 @@ jobs:
             return (await q("SELECT count(*) AS rows,min(id) AS min_id,max(id) AS max_id,count(DISTINCT id) AS distinct_ids,sum(CASE WHEN path IN ('/register','/register/') THEN 1 ELSE 0 END) AS registration_views FROM website_pageviews")).flatMap(x=>x.results??[]);
           });
           await report('VPS_TRANSPORT_CONFIGURED',async()=>['SSH_HOST','SSH_USER','SSH_KEY','SSH_KNOWN_HOSTS'].every(k=>Boolean(process.env[k])));
+          await report('LIVE_COLLECTOR_CODE',async()=>{
+            const r=await fetch(root+a+'/workers/scripts/relaywa-web',{headers:{authorization:'Bearer '+token}});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const form=await r.formData();
+            const v=form.get('website-traffic.mjs');
+            if(!v)throw Error('Missing traffic module');
+            const s=typeof v==='string'?v:await v.text();
+            if(s.length>30000)throw Error('Unexpected module size');
+            return s;
+          });
+          await report('LIVE_COLLECTOR_CALLS',async()=>{
+            const r=await fetch(root+a+'/workers/scripts/relaywa-web',{headers:{authorization:'Bearer '+token}});
+            const form=await r.formData();
+            const v=form.get('index.js');
+            const s=typeof v==='string'?v:await v.text();
+            const result=[];
+            for(const needle of ['website-traffic.mjs','recordWebsite','collectWebsite','trackWebsite','website-events/collect']){
+              let from=0;
+              for(let i=0;i<4;i++){const at=s.indexOf(needle,from);if(at<0)break;result.push({needle,code:s.slice(Math.max(0,at-160),at+220)});from=at+needle.length;}
+            }
+            return result;
+          });
           console.log('AUDIT COMPLETE');
           NODE
