@@ -1,0 +1,40 @@
+# Fenced runtime release preflight and rollback
+
+## Scope
+
+This release is staged only. Do not run a migration, restart a service, enroll a live runtime, or start a replacement from this runbook without a separately authorized maintenance window. A successful CI run is not evidence of successful live WhatsApp recovery.
+
+### Baseline observed on December 8, 2026
+
+- PostgreSQL 17.11; session and tenant identifiers are text, attempts are bigint.
+- Ownership migration columns and new ownership tables are not present.
+- Six connected Baileys sessions and one logged-out Baileys session belong to the primary.
+- Two historical claimed outbound messages; zero queued outbound messages and zero queued/claimed commands at the time of inspection. These counts must be refreshed immediately before any maintenance.
+- The existing standby is heartbeat-only. Do not replace or stop it as part of staging.
+- About 7 GB available on the VPS. Preserve capacity and verify backup space.
+
+## Release requirements
+
+1. Record exact source revision, immutable Docker image ID, source and dist hashes, production-only bridge differences, runtime dependency versions, and current service health. Package candidate and baseline separately; use private permissions and checksums. Preserve the existing safe retry release and startup flags.
+2. Verify migrations 057–062 against a disposable PostgreSQL database with the actual table types and relevant constraints. Acquire short lock and statement timeouts for the authorized production migration. Do not silently apply if any expected precondition differs.
+3. A legacy-only stage may be rolled back to the original API/worker binaries **only if** no ownership-instance assignments, enrolled runtime identities, or open/previously committed failover incident exist. Additive schema may remain. Do not automatically drop audit tables or columns.
+4. Once primary enrollment or transfer occurs, binary rollback alone is unsafe. Keep both runtimes fenced and inspect current database ownership, auth tree location and integrity, and instance revocation. Do not restore old DB or auth backups automatically; do not restart the original runtime using a revoked identity.
+5. Explicitly classify every session, including logged-out/inactive sessions. The current transfer intentionally rejects a mixed or incomplete cohort. Before enrolling the connected cohort, implement and test a separate supervised inactive-session disposition. Do not change customer session data or clear ownership merely to satisfy the count.
+6. Historical claimed messages remain untouched. Do not requeue or replay them. Validate stale-work reconciliation and ensure direct uploads, callback side effects, webhooks and subscription rules are preserved.
+7. The primary must be converted to an instance-scoped runtime before automatic failover. The target needs separate private auth directories, an immutable worker source and dependency snapshot, a stopped container, verified routes, and a coordinator-only DB credential.
+8. Verify primary and standby engine startup, all claim paths, real test-profile restoration, exact target health and physical fencing in a dedicated isolated drill. Obtain separate approval for any live cutover.
+
+## Rollback decision matrix
+
+| State | Safe action |
+|---|---|
+| Staging only | Discard the candidate; leave services untouched. |
+| Additive migrations, no enrolled identities or ownership changes | Restore verified baseline binaries during authorized window; retain additive schema. |
+| New bridge deployed, protocol still inactive | Verify zero enrollment/assignments/incidents before binary rollback. |
+| Enrolled runtime or handoff in progress | Freeze dispatch and require supervised recovery; verify physical fences and durable journal. |
+| Ownership transfer committed | Do not decrement epochs, un-revoke old credentials, restore stale auth or replay old claims. Recover current owner or use new supervised handover. |
+| Ambiguous DB commit or auth move | Read-only inspection under lock; no automatic reversal. |
+
+## Remaining blockers
+
+Production host observation and independent supervisor proof; coordinator role and route provisioning; initial primary enrollment; inactive-session disposition; real engine/dispatch and callback parity; isolated end-to-end drill. Do not enable automatic promotion until all blockers are resolved.
