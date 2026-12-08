@@ -29,7 +29,7 @@ jobs:
       - name: Verify handoff serialization in disposable PostgreSQL
         env:
           RELAYWA_OWNERSHIP_TEST_DATABASE_URL: postgresql://ownership_test:ownership_test@127.0.0.1:5432/relaywa_ownership_test
-        run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs apps/api/test/failover-incident.test.mjs
+        run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs apps/api/test/failover-incident.test.mjs apps/api/test/fenced-acquisition.test.mjs
 
       - name: Verify cold auth handoff using synthetic files only
         run: node --test ops/relaywa-edge-worker/cold-auth-handoff.test.mjs
@@ -39,3 +39,6 @@ jobs:
 
       - name: Verify Docker fencing adapter and encrypted synthetic backup
         run: node --test ops/relaywa-edge-worker/docker-fence.test.mjs ops/relaywa-edge-worker/encrypted-auth-backup.test.mjs
+
+      - name: Verify replacement worker startup and private dispatch with synthetic engine
+        run: node --test apps/worker/test/fenced-standby-runtime.test.mjs apps/worker/test/scoped-runtime-store.test.mjs
