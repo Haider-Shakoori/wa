@@ -103,6 +103,7 @@ export async function startFencedStandbyRuntime({workerId,instanceId,sessions,ap
    polling=poll().catch(()=>fault('fenced-poll-outcome-uncertain')).finally(()=>{polling=undefined});
   },pollMs);
   return Object.freeze({
+   instanceId,
    get sessionIds(){return Object.freeze([...attached])},
    isAccepting:()=>accepting&&!stopping&&!failure,
    async dispatch(sessionId,messageId,uploaded){
