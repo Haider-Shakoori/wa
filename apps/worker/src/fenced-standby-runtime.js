@@ -3,7 +3,7 @@
 // before invoking this module. No automatic enrollment or legacy fallback.
 import {FencedRuntimePool} from './fenced-runtime-pool.js';
 import {createFencedCallbackTransport} from './fenced-callback-transport.js';
-import {lstat,realpath} from 'node:fs/promises';
+import {lstat,realpath,mkdir} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 const check=(ok,msg)=>{if(!ok)throw Error(msg)};
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
@@ -24,7 +24,7 @@ async function privateRoot(path,engine,id){
  check(await realpath(profile)===profile&&(await lstat(profile)).isDirectory(),'Transferred auth profile is missing');
  return path;
 }
-export async function startFencedStandbyRuntime({workerId,instanceId,sessions,apiUrl,token,transport,createManager=actualManager,pollMs=15000,heartbeatMs=10000,onFault=()=>{}}){
+export async function startFencedStandbyRuntime({workerId,instanceId,sessions,apiUrl,token,transport,createManager=actualManager,pollMs=15000,heartbeatMs=10000,dynamicAuthRoots=null,onFault=()=>{}}){
  check(uuid(instanceId)&&Array.isArray(sessions)&&sessions.length>0&&sessions.length<=100,'Invalid recovery manifest');
  check(Number.isSafeInteger(pollMs)&&pollMs>=1000&&Number.isSafeInteger(heartbeatMs)&&heartbeatMs>=1000&&heartbeatMs<=15000,'Invalid polling intervals');
  const entries=new Map(),roots=new Set();
@@ -35,7 +35,8 @@ export async function startFencedStandbyRuntime({workerId,instanceId,sessions,ap
   check(!roots.has(authRoot),'Recovery profiles must use separate auth roots');
   roots.add(authRoot);entries.set(id,Object.freeze({...row,authRoot}));
  }
- const pool=new FencedRuntimePool({workerId,transport:transport??createFencedCallbackTransport({apiUrl,token}),maxSessions:entries.size,
+ const callback=transport??createFencedCallbackTransport({apiUrl,token});
+ const pool=new FencedRuntimePool({workerId,transport:callback,maxSessions:dynamicAuthRoots?100:entries.size,
   createManager:({engine,store,grant})=>createManager({engine,store,grant,authRoot:entries.get(grant.sessionId).authRoot})});
  let accepting=false,stopping=false,heartbeatTimer,pollTimer,heartbeats,polling,failure;
  const attached=[];
@@ -49,7 +50,31 @@ export async function startFencedStandbyRuntime({workerId,instanceId,sessions,ap
  async function renew(){
   for(const id of attached)await pool.heartbeat(id);
  }
+ async function discover(){
+  if(!dynamicAuthRoots)return;
+  const result=await callback('/sessions/dynamic-assignments',{workerId,instanceId});
+  check(result?.ownershipAccepted===true&&Array.isArray(result.sessions)&&result.sessions.length<=100,'Dynamic assignment discovery rejected');
+  for(const row of result.sessions){
+   if(!accepting||stopping)return;
+   check(uuid(row.id)&&row.worker_id===workerId&&row.ownership_instance_id===instanceId&&['baileys','chromium'].includes(row.engine)&&typeof row.ownership_epoch==='string'&&/^[1-9][0-9]{0,18}$/.test(row.ownership_epoch),'Invalid dynamic assignment');
+   const current=entries.get(row.id);
+   if(current){check(current.ownership_epoch===row.ownership_epoch&&current.organization_id===row.organization_id&&current.engine===row.engine,'Dynamic generation changed; supervised recovery required');continue}
+   check(row.status==='connecting'&&entries.size<100,'Dynamic session requires supervised recovery');
+   const parent=dynamicAuthRoots[row.engine];
+   check(typeof parent==='string'&&isAbsolute(parent)&&await realpath(parent)===parent,'Invalid dynamic auth root');
+   const stat=await lstat(parent);
+   check(stat.isDirectory()&&(stat.mode&0o077)===0,'Dynamic auth root must be private');
+   const authRoot=join(parent,'dynamic-'+row.id+'-'+row.ownership_epoch);
+   // Exclusively create a fresh profile reservation. Do not reuse old
+   // files following a process restart or uncertain earlier attachment.
+   await mkdir(authRoot,{mode:0o700});
+   entries.set(row.id,Object.freeze({...row,authRoot}));
+   await pool.attach(row,row.engine);attached.push(row.id);
+   await pool.heartbeat(row.id);
+  }
+ }
  async function poll(){
+  await discover();
   for(const id of attached){
    if(!accepting||stopping)return;
    await pool.pollOnce(id);
@@ -78,7 +103,7 @@ export async function startFencedStandbyRuntime({workerId,instanceId,sessions,ap
    polling=poll().catch(()=>fault('fenced-poll-outcome-uncertain')).finally(()=>{polling=undefined});
   },pollMs);
   return Object.freeze({
-   sessionIds:Object.freeze([...attached]),
+   get sessionIds(){return Object.freeze([...attached])},
    isAccepting:()=>accepting&&!stopping&&!failure,
    async dispatch(sessionId,messageId,uploaded){
     check(accepting&&!stopping&&!failure&&entries.has(sessionId)&&uuid(messageId),'Replacement runtime not available');
