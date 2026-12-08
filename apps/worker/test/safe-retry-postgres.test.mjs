@@ -16,7 +16,7 @@ test('PostgreSQL retry claims, deadlines, and subscription isolation', {skip:!ur
   await pool.query(`CREATE TABLE organizations(id text PRIMARY KEY,suspended_at timestamptz);
   CREATE TABLE organization_subscriptions(organization_id text PRIMARY KEY,status text,provider text,stripe_livemode boolean,current_period_end timestamptz,trial_ends_at timestamptz);
   CREATE TABLE whatsapp_sessions(id text PRIMARY KEY,organization_id text,status text,worker_id text,deleted_at timestamptz,worker_lease_expires_at timestamptz);
-  CREATE TABLE whatsapp_messages(id text PRIMARY KEY,organization_id text,session_id text,direction text,message_type text,status text,worker_id text,claimed_at timestamptz,attempts bigint DEFAULT 0,max_attempts bigint DEFAULT 1,updated_at timestamptz,next_attempt_at timestamptz,provider_message_id text,sent_at timestamptz,failed_at timestamptz,last_error text,bull_job_id text);
+  CREATE TABLE whatsapp_messages(id text PRIMARY KEY,organization_id text,session_id text,client_message_id text,direction text,message_type text,status text,worker_id text,claimed_at timestamptz,attempts bigint DEFAULT 0,max_attempts bigint DEFAULT 1,updated_at timestamptz,next_attempt_at timestamptz,provider_message_id text,sent_at timestamptz,failed_at timestamptz,last_error text,bull_job_id text);
   INSERT INTO organizations VALUES ('org',NULL),('other-org',NULL);
   INSERT INTO organization_subscriptions VALUES ('org','active','manual',false,now()+interval '1 day',NULL),('other-org','active','manual',false,now()+interval '1 day',NULL);
   INSERT INTO whatsapp_sessions VALUES ('session','org','connected','worker-a',NULL,now()+interval '1 day');`);
@@ -26,6 +26,12 @@ test('PostgreSQL retry claims, deadlines, and subscription isolation', {skip:!ur
    VALUES ('m','org','session','outbound','text','queued',4,now()+interval '2 minutes',now()),
    ('cross','other-org','session','outbound','text','queued',4,now()+interval '2 minutes',now()),
    ('historic','org','session','outbound','text','failed',1,NULL,now())`);
+  const insertKey=(id)=>pool.query(`INSERT INTO whatsapp_messages(id,organization_id,session_id,client_message_id,direction,message_type,status)
+    VALUES ($1,'org','session','same-key','outbound','text','failed')
+    ON CONFLICT (organization_id,session_id,client_message_id)
+    WHERE direction='outbound' AND client_message_id IS NOT NULL DO NOTHING RETURNING id`,[id]);
+  const inserts=await Promise.all([insertKey('key1'),insertKey('key2')]);
+  assert.equal(inserts.reduce((n,r)=>n+r.rowCount,0),1);
   assert.equal(await store.claimDirectMessage('cross'),null);
   assert.equal(await other.claimDirectMessage('m'),null);
   assert.equal(await store.claimDirectMessage('historic',true),null);
