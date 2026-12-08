@@ -73,6 +73,8 @@ export class MessagesService {
          recipient_phone, recipient_jid, text_body, status, scheduled_at,
          next_attempt_at, priority, max_attempts, retry_expires_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       ON CONFLICT (organization_id,session_id,client_message_id)
+       WHERE direction='outbound' AND client_message_id IS NOT NULL DO NOTHING
        RETURNING *`,
       [
         randomUUID(),
@@ -91,6 +93,11 @@ export class MessagesService {
         retryExpiry,
       ],
     );
+    if(!result.rows[0]){
+      const duplicate=await this.findIdempotent(organizationId,sessionId,input.clientMessageId?.trim());
+      if(duplicate)return duplicate;
+      throw new ConflictException('Message idempotency conflict; check existing message status.');
+    }
     await this.subscriptions.recordOutboundMessage(organizationId);
     return this.dispatchNow(organizationId, sessionId, result.rows[0]);
   }
