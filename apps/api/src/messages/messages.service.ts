@@ -54,6 +54,7 @@ export class MessagesService {
   ) {
     const session = await this.getSession(organizationId, sessionId);
     const dispatch = resolveDispatch(session.status, input);
+    const retryExpiry = resolveTextRetryExpiry(input.retryExpiresAt);
     const recipient = normalizeWhatsAppRecipient(input.to);
 
     const existing = await this.findIdempotent(
@@ -69,8 +70,8 @@ export class MessagesService {
       `INSERT INTO whatsapp_messages
         (id, organization_id, session_id, created_by_user_id, client_message_id,
          recipient_phone, recipient_jid, text_body, status, scheduled_at,
-         next_attempt_at, priority, max_attempts)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         next_attempt_at, priority, max_attempts, retry_expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        RETURNING *`,
       [
         randomUUID(),
@@ -85,7 +86,8 @@ export class MessagesService {
         dispatch.scheduledAt,
         dispatch.nextAttemptAt,
         dispatch.priority,
-        dispatch.maxAttempts,
+        retryExpiry ? 4 : dispatch.maxAttempts,
+        retryExpiry,
       ],
     );
     await this.subscriptions.recordOutboundMessage(organizationId);
@@ -254,7 +256,7 @@ export class MessagesService {
       return await this.get(organizationId,sessionId,message.id);
     }catch(error){
       // A transport timeout can have an unknown outcome. Do not retry or mark an in-flight send failed.
-      await this.db.query("UPDATE whatsapp_messages SET status='failed',last_error=$2,failed_at=now(),updated_at=now() WHERE id=$1 AND status='queued'",[message.id,String(error instanceof Error?error.message:error).slice(0,2000)]);
+      await this.db.query("UPDATE whatsapp_messages SET status='failed',last_error=$2,failed_at=now(),updated_at=now() WHERE id=$1 AND status='queued' AND retry_pending=false",[message.id,String(error instanceof Error?error.message:error).slice(0,2000)]);
       if(error instanceof BadGatewayException)throw error;
       throw new ServiceUnavailableException({message:'Worker response unavailable. Check message status before retrying.',messageId:message.id});
     } finally { payload?.fill(0); }
@@ -312,6 +314,19 @@ export class MessagesService {
     );
     return result.rows[0] ?? null;
   }
+}
+
+function resolveTextRetryExpiry(value: string | undefined) {
+  if (value === undefined) return null;
+  if (process.env.SAFE_OUTBOUND_RETRIES_ENABLED !== 'true') {
+    throw new BadRequestException('Automatic retries are not enabled.');
+  }
+  const expiry = Date.parse(value);
+  const now = Date.now();
+  if (!Number.isFinite(expiry) || expiry <= now || expiry > now + 120_000) {
+    throw new BadRequestException('retryExpiresAt must be in the future and within 120 seconds.');
+  }
+  return new Date(expiry).toISOString();
 }
 
 function resolveDispatch(sessionStatus: string, input: DispatchInput) {
