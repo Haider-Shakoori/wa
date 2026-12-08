@@ -6,6 +6,7 @@ import { DatabaseService } from '../database/database.service';
 import { AdaptiveLoginProtectionService } from './adaptive-login-protection.service';
 import { GoogleAuthDto, LoginDto, RegisterDto } from './auth.dto';
 import type { AuthTokenPayload } from './auth.types';
+import { startRegistration, finishRegistration, registrationReason, registrationPath } from './registration-analytics';
 import { challengeHash, createMfaSecret, createRecoveryCodes, openMfaSecret, recoveryHash, sealMfaSecret, verifyTotp } from './admin-mfa.crypto';
 
 type UserRow = { id: string; email: string; name: string; password_hash: string };
@@ -72,6 +73,8 @@ export class AuthService {
   }
 
   async register(input: RegisterDto,context?: {ip?:string;userAgent?:string}) {
+    const attempt=await startRegistration(this.db,'email');
+    try {
     const email = input.email.trim().toLowerCase();
     const existing = await this.db.query<{ id: string }>('SELECT id FROM users WHERE email = $1 LIMIT 1', [email]);
     if (existing.rowCount) throw new ConflictException('Email already registered');
@@ -84,7 +87,13 @@ export class AuthService {
       organizationName: input.organizationName?.trim(),
     });
 
-    return this.issueTokens(created.user, created.membership,'register',context);
+    const result=await this.issueTokens(created.user, created.membership,'register',context);
+    await finishRegistration(this.db,attempt,'email','created');
+    return result;
+    } catch(error) {
+      await finishRegistration(this.db,attempt,'email','failed',registrationReason(error));
+      throw error;
+    }
   }
 
   async login(input: LoginDto, context?: { ip?: string; userAgent?: string }) {
@@ -115,7 +124,9 @@ export class AuthService {
     return loginResult;
   }
 
-  async google(input: GoogleAuthDto,context?: {ip?:string;userAgent?:string}) {
+  async google(input: GoogleAuthDto,context?: {ip?:string;userAgent?:string;registrationIntent?:boolean}) {
+    const attempt=await startRegistration(this.db,'google',input.registrationIntent===true||context?.registrationIntent===true);
+    try {
     const profile = await this.verifyGoogleCredential(input.credential);
     const account = await this.socialAccount({
       provider: 'google',
@@ -123,7 +134,13 @@ export class AuthService {
       email: String(profile.email),
       name: String(profile.name || profile.given_name || String(profile.email).split('@')[0]),
     });
-    return this.issueTokens(account.user, account.membership, 'google',context);
+    const result=await this.issueTokens(account.user, account.membership, 'google',context);
+    await finishRegistration(this.db,attempt,'google',account.created?'created':'existing_account');
+    return result;
+    }catch(error){
+      await finishRegistration(this.db,attempt,'google','failed',registrationReason(error));
+      throw error;
+    }
   }
 
   async githubAuthorizeUrl(returnTo?: string) {
@@ -133,10 +150,13 @@ export class AuthService {
       throw new ServiceUnavailableException('GitHub sign-in is disabled or not configured');
     }
 
+    const safeReturnTo=this.safeReturnTo(returnTo);
+    const registrationAttempt=await startRegistration(this.db,'github',registrationPath(safeReturnTo));
     const state = this.jwt.sign(
       {
         typ: 'github_oauth_state',
-        returnTo: this.safeReturnTo(returnTo),
+        returnTo: safeReturnTo,
+        ...(registrationAttempt?{registrationAttempt}:{}),
       },
       { expiresIn: 600 },
     );
@@ -152,19 +172,23 @@ export class AuthService {
 
   async githubCallback(code?: string, state?: string, providerError?: string) {
     let returnTo = '/login';
+    let registrationAttempt:string|undefined;
 
     try {
       if (!state) throw new UnauthorizedException('Missing GitHub OAuth state');
-      const statePayload = this.jwt.verify<{ typ?: string; returnTo?: string }>(state);
+      const statePayload = this.jwt.verify<{ typ?: string; returnTo?: string; registrationAttempt?:string }>(state);
       if (statePayload.typ !== 'github_oauth_state') {
         throw new UnauthorizedException('Invalid GitHub OAuth state');
       }
       returnTo = this.safeReturnTo(statePayload.returnTo);
+      if(registrationPath(returnTo)&&typeof statePayload.registrationAttempt==='string'&&/^[a-f0-9-]{36}$/i.test(statePayload.registrationAttempt))registrationAttempt=statePayload.registrationAttempt;
 
       if (providerError) {
+        await finishRegistration(this.db,registrationAttempt,'github',providerError==='access_denied'?'cancelled':'failed',providerError==='access_denied'?'provider_cancelled':'unauthorized');
         return this.githubFrontendRedirect(returnTo, { github_error: providerError });
       }
       if (!code) {
+        await finishRegistration(this.db,registrationAttempt,'github','failed','missing_code');
         return this.githubFrontendRedirect(returnTo, { github_error: 'missing_code' });
       }
 
@@ -191,8 +215,10 @@ export class AuthService {
         [randomUUID(), codeHash, account.user.id],
       );
 
+      await finishRegistration(this.db,registrationAttempt,'github',account.created?'created':'existing_account');
       return this.githubFrontendRedirect(returnTo, { github_code: loginCode });
-    } catch {
+    } catch(error) {
+      await finishRegistration(this.db,registrationAttempt,'github','failed',registrationReason(error));
       return this.githubFrontendRedirect(returnTo, { github_error: 'oauth_failed' });
     }
   }
@@ -245,6 +271,7 @@ export class AuthService {
       return {
         user: { id: row.id, email: row.email, name: row.name, password_hash: row.password_hash },
         membership: { id: row.membership_id, organization_id: row.organization_id },
+        created:false,
       };
     }
 
@@ -282,7 +309,7 @@ export class AuthService {
       [randomUUID(), user.id, input.provider, input.subject, email],
     );
 
-    return { user, membership };
+    return { user, membership, created:!existing.rows[0] };
   }
 
   private async createAccount(input: {
