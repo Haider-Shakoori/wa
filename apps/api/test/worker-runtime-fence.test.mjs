@@ -10,8 +10,11 @@ const src=await readFile(new URL('../src/worker-ownership/runtime-fence.ts',impo
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const fenceUrl='data:text/javascript;base64,'+Buffer.from(js).toString('base64');
 const f=await import(fenceUrl);
+const acquisitionSource=await readFile(new URL('../src/worker-ownership/fenced-acquisition.ts',import.meta.url),'utf8');
+const acquisitionJs=ts.transpileModule(acquisitionSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const acquisitionUrl='data:text/javascript;base64,'+Buffer.from(acquisitionJs).toString('base64');
 const routerSource=await readFile(new URL('../src/worker-ownership/fenced-callback.ts',import.meta.url),'utf8');
-const routerJs=ts.transpileModule(routerSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace("'./runtime-fence'",JSON.stringify(fenceUrl));
+const routerJs=ts.transpileModule(routerSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace("'./runtime-fence'",JSON.stringify(fenceUrl)).replace("'./fenced-acquisition'",JSON.stringify(acquisitionUrl));
 const routerUrl='data:text/javascript;base64,'+Buffer.from(routerJs).toString('base64');
 const {handleFencedCallback}=await import(routerUrl);
 const identitySource=await readFile(new URL('../src/worker-ownership/runtime-instance-callback.ts',import.meta.url),'utf8');
@@ -25,7 +28,7 @@ test('callback router denies untrusted worker identifiers and unsupported paths 
  const unexpected=()=>{throw Error('unexpected transaction')};
  const body={workerId:'primary',sessionId:'s',organizationId:'o',ownershipEpoch:'1'};
  assert.deepEqual(await handleFencedCallback(unexpected,{workerId:'other'},'/sessions/status',body,unexpected),{ownershipAccepted:false});
- assert.deepEqual(await handleFencedCallback(unexpected,{workerId:'primary'},'/commands/claim',body,unexpected),{ownershipAccepted:false});
+ assert.deepEqual(await handleFencedCallback(unexpected,{workerId:'primary'},'/commands/unrecognized',body,unexpected),{ownershipAccepted:false});
 });
 test('malformed or unsafe grants fail without querying the database',async()=>{
  const c={query:()=>{throw Error('unexpected SQL')}};
