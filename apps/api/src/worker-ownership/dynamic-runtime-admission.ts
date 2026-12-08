@@ -12,7 +12,7 @@ export async function setRuntimeAdmission(c:PoolClient,instanceId:string,accepti
  check(!current.rows[0]?.accepting||current.rows[0].instance_id===instanceId,'Close current admission before replacement');
  await c.query("INSERT INTO relaywa_runtime_admission(id,instance_id,accepting) VALUES('global',$1,$2) ON CONFLICT(id) DO UPDATE SET instance_id=excluded.instance_id,accepting=excluded.accepting,updated_at=clock_timestamp()",[instanceId,accepting]);
 }
-type Session={id:string;organization_id:string;status:string;engine:string;worker_id:string|null;ownership_instance_id:string|null;ownership_epoch:string};
+type Session={id:string;organization_id:string;status:string;engine:string;worker_id:string|null;ownership_instance_id:string|null;ownership_epoch:string;live_lease:boolean};
 // Called inside the tenant-authorized connect transaction. The caller must
 // already have checked active subscription. No external API accepts an
 // instance ID from a tenant. Never resurrect an expired runtime lease.
@@ -21,9 +21,9 @@ export async function assignDynamicConnect(c:PoolClient,organizationId:string,se
  const a=await c.query<{id:string;worker_id:string}>("SELECT i.id::text,i.worker_id FROM relaywa_runtime_admission a JOIN relaywa_runtime_instances i ON i.id=a.instance_id WHERE a.id='global' AND a.accepting AND i.revoked_at IS NULL FOR SHARE OF i");
  const instance=a.rows[0];
  check(instance,'Session admission is closed');
- const rows=await c.query<Session>('SELECT id::text,organization_id::text,status,engine,worker_id,ownership_instance_id::text,ownership_epoch::text FROM whatsapp_sessions WHERE id::text=$1 AND organization_id::text=$2 AND deleted_at IS NULL FOR UPDATE',[sessionId,organizationId]);
+ const rows=await c.query<Session>('SELECT id::text,organization_id::text,status,engine,worker_id,ownership_instance_id::text,ownership_epoch::text,COALESCE(worker_lease_expires_at>clock_timestamp(),false) AS live_lease FROM whatsapp_sessions WHERE id::text=$1 AND organization_id::text=$2 AND deleted_at IS NULL FOR UPDATE',[sessionId,organizationId]);
  const s=rows.rows[0];check(s,'Session not found');
- if(s.ownership_instance_id===instance.id&&s.worker_id===instance.worker_id)return {assigned:false};
+ if(s.ownership_instance_id===instance.id&&s.worker_id===instance.worker_id){check(s.live_lease,'Runtime recovery required');return {assigned:false};}
  const fresh=s.status==='pending'&&s.worker_id===null&&s.ownership_instance_id===null;
  const quarantined=s.status==='logged_out'&&s.worker_id===null&&s.ownership_instance_id!==null;
  check(fresh||quarantined,'Session is not eligible for dynamic assignment');
@@ -35,6 +35,8 @@ export async function assignDynamicConnect(c:PoolClient,organizationId:string,se
  const activeWork=await c.query("SELECT 1 FROM whatsapp_session_commands WHERE session_id::text=$1 AND status IN ('queued','claimed') LIMIT 1",[sessionId]);
  const pending=await c.query("SELECT 1 FROM whatsapp_messages WHERE session_id::text=$1 AND direction='outbound' AND status='queued' LIMIT 1",[sessionId]);
  check(activeWork.rowCount===0&&pending.rowCount===0,'Existing work requires reconciliation');
+ const capacity=await c.query<{total:number;chromium:number}>("SELECT count(*)::int total,count(*) FILTER(WHERE engine='chromium')::int chromium FROM whatsapp_sessions WHERE ownership_instance_id=$1 AND deleted_at IS NULL",[instance.id]);
+ check(capacity.rows[0].total<100&&(s.engine!=='chromium'||capacity.rows[0].chromium<6),'Runtime capacity reached');
  const epoch=(BigInt(s.ownership_epoch)+1n).toString();
  const updated=await c.query("UPDATE whatsapp_sessions SET worker_id=$3,ownership_instance_id=$4,ownership_epoch=$5::bigint,worker_lease_expires_at=clock_timestamp()+interval '45 seconds',status='connecting',updated_at=clock_timestamp() WHERE id::text=$1 AND organization_id::text=$2 AND ownership_epoch=$6::bigint",[sessionId,organizationId,instance.worker_id,instance.id,epoch,s.ownership_epoch]);
  check(updated.rowCount===1,'Dynamic assignment changed');
@@ -46,4 +48,20 @@ export async function assignDynamicConnect(c:PoolClient,organizationId:string,se
 export async function listDynamicAssignments(c:PoolClient,instanceId:string,workerId:string){
  const r=await c.query("SELECT s.id::text,s.organization_id::text,s.worker_id,s.ownership_instance_id::text,s.ownership_epoch::text,s.engine,s.status FROM relaywa_dynamic_assignments d JOIN whatsapp_sessions s ON s.id::text=d.session_id AND s.organization_id::text=d.organization_id AND s.ownership_epoch=d.ownership_epoch AND s.ownership_instance_id=d.instance_id WHERE d.instance_id=$1 AND s.worker_id=$2 AND s.deleted_at IS NULL AND s.worker_lease_expires_at>clock_timestamp() ORDER BY d.created_at,s.id LIMIT 100",[instanceId,workerId]);
  return r.rows;
+}
+
+// The caller is the tenant-authorized lifecycle API, not a worker callback.
+export async function requestDynamicLifecycle(c:PoolClient,organizationId:string,sessionId:string,action:'connect'|'restart'|'logout',commandId:string){
+ check(['connect','restart','logout'].includes(action)&&uuid(commandId),'Invalid lifecycle command');
+ if(action==='connect')await assignDynamicConnect(c,organizationId,sessionId);
+ else{
+  await c.query("SELECT pg_advisory_xact_lock(hashtextextended('relaywa-dynamic-admission',0))");
+  const a=await c.query<{id:string;worker_id:string}>("SELECT i.id::text,i.worker_id FROM relaywa_runtime_admission a JOIN relaywa_runtime_instances i ON i.id=a.instance_id WHERE a.id='global' AND a.accepting AND i.revoked_at IS NULL FOR SHARE OF i");
+  check(a.rows[0],'Session admission is closed');
+  const session=await c.query("SELECT id FROM whatsapp_sessions WHERE id::text=$1 AND organization_id::text=$2 AND ownership_instance_id=$3 AND worker_id=$4 AND deleted_at IS NULL AND worker_lease_expires_at>clock_timestamp() FOR UPDATE",[sessionId,organizationId,a.rows[0].id,a.rows[0].worker_id]);
+  check(session.rowCount===1,'Runtime recovery required');
+ }
+ const pending=await c.query("SELECT 1 FROM whatsapp_session_commands WHERE session_id::text=$1 AND organization_id::text=$2 AND status IN ('queued','claimed') LIMIT 1",[sessionId,organizationId]);
+ check(pending.rowCount===0,'Lifecycle operation already pending');
+ await c.query("INSERT INTO whatsapp_session_commands(id,organization_id,session_id,command,status) VALUES($1,$2,$3,$4,'queued')",[commandId,organizationId,sessionId,action]);
 }
