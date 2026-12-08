@@ -9,7 +9,7 @@ const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext
 const f=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
 const transferSource=await readFile(new URL('../src/worker-ownership/transfer-fenced-ownership.ts',import.meta.url),'utf8');
 const transferJs=ts.transpileModule(transferSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {transferFencedOwnership,inspectFailoverTransfer}=await import('data:text/javascript;base64,'+Buffer.from(transferJs).toString('base64'));
+const {transferFencedOwnership,inspectFailoverTransfer,authorizeTargetRecovery}=await import('data:text/javascript;base64,'+Buffer.from(transferJs).toString('base64'));
 const url=process.env.RELAYWA_OWNERSHIP_TEST_DATABASE_URL;
 test('durable failover phases enforce complete cohort and retain manual recovery and cooldown',{skip:!url},async()=>{
  const parsed=new URL(url);assert.equal(parsed.pathname,'/relaywa_ownership_test');assert.ok(['localhost','127.0.0.1'].includes(parsed.hostname));
@@ -62,6 +62,9 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  for(const row of owners)assert.deepEqual(row,{worker_id:'standby',ownership_instance_id:targetInstance,ownership_epoch:'2',status:'reconnecting',worker_lease_expires_at:null});
  assert.deepEqual((await c.query('SELECT * FROM whatsapp_messages ORDER BY id')).rows,messages);
  assert.deepEqual((await c.query('SELECT * FROM whatsapp_session_commands ORDER BY id')).rows,commands);
+ assert.deepEqual(await authorizeTargetRecovery(c,incident,'test-host','standby'),{count:2,leaseMs:45000});
+ await assert.rejects(()=>authorizeTargetRecovery(c,incident,'test-host','standby'),/already authorized/);
+ assert.equal(Number((await c.query("SELECT count(*) AS n FROM whatsapp_sessions WHERE worker_lease_expires_at>now() AND status='reconnecting'")).rows[0].n),2);
  await phase('ownership_transferred','target_started');
  await assert.rejects(()=>f.finishFailoverIncident(c,incident),/not verified/);
  await phase('target_started','verified',{count:2});await f.finishFailoverIncident(c,incident);
