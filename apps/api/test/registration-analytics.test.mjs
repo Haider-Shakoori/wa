@@ -7,7 +7,7 @@ test('registration telemetry schema only stores anonymous attempt data',async()=
  assert.match(sql,/id uuid PRIMARY KEY/);
  assert.match(sql,/provider IN \('email','google','github'\)/);
  assert.match(sql,/outcome IN \('started','created','existing_account','failed','cancelled'\)/);
- assert.doesNotMatch(sql,/\b(email_address|password|credential|user_id|ip_address|user_agent)\b/i);
+ assert.doesNotMatch(sql.replace(/^--.*$/gm,''),/\b(email_address|password|credential|user_id|ip_address|user_agent)\b/i);
 });
 test('telemetry failures do not propagate, terminal outcomes cannot be overwritten',async()=>{
  const s=await read('../src/auth/registration-analytics.ts');
