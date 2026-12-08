@@ -36,7 +36,7 @@ export function createD1Reader({account,database,token,fetchImpl=fetch}){
   };
 }
 
-const MATCH=`id::text=$1::text AND occurred_at=$2::timestamptz AND visit_day=$3::date
+const MATCH=`id::text=$1::bigint::text AND occurred_at=$2::timestamptz AND visit_day=$3::date
   AND visitor_key=$4 AND path=$5 AND country_code=$6 AND traffic_type=$7
   AND bot_family IS NOT DISTINCT FROM $8 AND device_type=$9
   AND referrer_host IS NOT DISTINCT FROM $10 AND is_excluded=$11 AND bot_verification=$12`;
@@ -54,7 +54,7 @@ export async function applyPage(client,rows,expectedCursor){
       if(prior.rowCount){existing++;cursor=id;continue;}
       // Only mark an old D1 snapshot row when its original ID AND every
       // imported field match. Never overwrite an unrelated VPS pageview.
-      const match=await client.query('UPDATE website_pageviews SET cloudflare_d1_id=$1 WHERE cloudflare_d1_id IS NULL AND '+MATCH,values);
+      const match=await client.query('UPDATE website_pageviews SET cloudflare_d1_id=$1::bigint WHERE cloudflare_d1_id IS NULL AND '+MATCH,values);
       if(match.rowCount>1)throw Error('Ambiguous historical match');
       if(match.rowCount===1)matched++;
       else{
