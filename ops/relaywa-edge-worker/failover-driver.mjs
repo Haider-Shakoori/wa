@@ -13,14 +13,16 @@ function stableId(incident,session,kind){
  const h=createHash('sha256').update(JSON.stringify([incident,session,kind])).digest('hex').slice(0,32);
  return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
 }
-export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,host,backupKey,backupKeyReference,executeDocker,now=Date.now}){
+export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,admission,host,backupKey,backupKeyReference,executeDocker,now=Date.now}){
  check(typeof db?.transaction==='function'&&Buffer.isBuffer(backupKey)&&backupKey.length===32&&typeof backupKeyReference==='string'&&/^[a-zA-Z0-9._:-]{1,160}$/.test(backupKeyReference),'Coordinator database, backup key and key reference required');
  check(typeof host?.observe==='function'&&typeof host?.verifySupervisors==='function'&&typeof host?.prepareTarget==='function'&&typeof host?.verifyTarget==='function','Verified host launcher required');
+ check(typeof admission?.setRuntimeAdmission==='function','Admission control required');
  const lock=createHostLock(lockPath);
  const docker=createDockerFence({source:inventory.source,target:inventory.target,
   verifyHostLock:()=>lock.verify(),verifySupervisors:host.verifySupervisors,execute:executeDocker});
  const tx=fn=>db.transaction(fn);
  const movedRoots=new Map();
+ let completedTarget=null;
  const sourceRoots=Object.freeze({...inventory.sourceRoots}),targetRoots=Object.freeze({...inventory.targetRoots});
  const sessionSourceRoots=Object.freeze({...inventory.sessionSourceRoots});
  const sourceFor=session=>sessionSourceRoots[session.sessionId]??sourceRoots[session.engine];
@@ -43,7 +45,13 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
    check(await lock.verify(),'Host lock lost');
    return host.observe();
   },
-  beginIncident:plan=>tx(c=>journal.beginFailoverIncident(c,hostKey,plan)),
+  beginIncident:plan=>tx(async c=>{
+   // Close admission and reserve the incident in a single transaction.
+   // A failed reservation rolls back the closure; a crash after commit
+   // leaves admission closed until supervised recovery.
+   await admission.setRuntimeAdmission(c,plan.sourceInstance,false);
+   return journal.beginFailoverIncident(c,hostKey,plan);
+  }),
   recordPhase:(incident,previous,next,evidence)=>tx(c=>journal.recordFailoverPhase(c,incident,previous,next,evidence)),
   establishFence:(incident,plan)=>docker.establishFence(incident,plan),
   verifyFence,
@@ -96,9 +104,15 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
   async verifyTarget(incident,plan){
    const health=await host.verifyTarget(incident,plan);
    const sourceStillFenced=await docker.verifySourceStillFenced(incident,plan);
-   return {...health,sourceStillFenced:sourceStillFenced&&health?.sourceStillFenced===true};
+   const verified=sourceStillFenced&&health?.sourceStillFenced===true&&health?.routingVerified===true&&health?.recoveredSessions===plan.sessions.length;
+   completedTarget=verified?{incident,instanceId:plan.targetInstance}:null;
+   return {...health,sourceStillFenced:verified};
   },
-  finishIncident:incident=>tx(c=>journal.finishFailoverIncident(c,incident)),
+  finishIncident:incident=>tx(async c=>{
+   check(completedTarget?.incident===incident&&await lock.verify(),'Target verification or host lock missing');
+   await journal.finishFailoverIncident(c,incident);
+   await admission.setRuntimeAdmission(c,completedTarget.instanceId,true);
+  }),
   requireManualRecovery:incident=>tx(c=>journal.requireFailoverManualRecovery(c,incident))
  };
  return Object.freeze({run:()=>runFailoverCycle(driver),runSupervisedFailback:approval=>runSupervisedFailbackCycle(driver,approval)});
