@@ -49,7 +49,8 @@ export async function transferFencedOwnership(c:PoolClient,incidentId:string,hos
  await c.query("INSERT INTO relaywa_failover_phase_events(incident_id,phase,evidence) VALUES($1,'ownership_transferred',$2::jsonb)",[incidentId,JSON.stringify({count:cohort.length})]);
  return {count:cohort.length,phase:'ownership_transferred' as const};
 }
-// Read-only recovery inspection. Do not start, restart, or reverse a worker
+// Read-only recovery inspection; call in a REPEATABLE READ READ ONLY transaction
+// or under the exclusive coordinator lock. Do not start, restart, or reverse a worker
 // based solely on this response. Physical fence/auth inspection is separate.
 export async function inspectFailoverTransfer(c:PoolClient,incidentId:string,host:string){
  const q=await c.query<Incident>('SELECT * FROM relaywa_failover_incidents WHERE id=$1 AND host_key=$2',[incidentId,host]);
@@ -63,4 +64,25 @@ export async function inspectFailoverTransfer(c:PoolClient,incidentId:string,hos
  const after=Boolean(source?.revoked_at&&target&&!target.revoked_at&&i.cohort.every(s=>rows.get(s.sessionId)?.ownership_instance_id===i.target_instance&&rows.get(s.sessionId)?.ownership_epoch===(BigInt(s.epoch)+1n).toString()));
  const phaseAfter=['ownership_transferred','target_started','verified'].includes(i.phase);
  return {state:before&&!phaseAfter?'not-transferred':after&&phaseAfter?'transferred':'inconsistent',phase:i.phase,manualRecovery:i.manual_recovery_required,completed:Boolean(i.completed_at),sessionCount:ids.length};
+}
+
+// Called exactly once, immediately before launching the replacement runtime,
+// while the host fence is still verified and the target runtime is stopped.
+// No live lease is granted during transfer. Existing dispatch eligibility
+// must additionally require connected status and an authenticated instance.
+export async function authorizeTargetRecovery(c:PoolClient,incidentId:string,host:string,targetWorker:string){
+ const q=await c.query<Incident>('SELECT * FROM relaywa_failover_incidents WHERE id=$1 AND host_key=$2 FOR UPDATE',[incidentId,host]);
+ const i=q.rows[0];check(i&&i.phase==='ownership_transferred'&&!i.completed_at&&!i.manual_recovery_required,'Incident not eligible for recovery');
+ const instances=await c.query<{id:string;worker_id:string;revoked_at:unknown}>('SELECT id::text,worker_id,revoked_at FROM relaywa_runtime_instances WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',[[i.source_instance,i.target_instance]]);
+ const source=instances.rows.find(r=>r.id===i.source_instance),target=instances.rows.find(r=>r.id===i.target_instance);
+ check(source?.revoked_at&&target&&!target.revoked_at&&target.worker_id===targetWorker,'Recovery identity mismatch');
+ const r=await c.query<{id:string;organization_id:string;ownership_epoch:string;worker_id:string;status:string;worker_lease_expires_at:unknown}>('SELECT id::text,organization_id::text,ownership_epoch::text,worker_id,status,worker_lease_expires_at FROM whatsapp_sessions WHERE ownership_instance_id=$1 AND deleted_at IS NULL ORDER BY id FOR UPDATE',[i.target_instance]);
+ const byId=new Map(r.rows.map(x=>[x.id,x]));
+ check(r.rows.length===i.cohort.length&&r.rows.length>0&&i.cohort.every(s=>{
+  const row=byId.get(s.sessionId);
+  return row&&row.organization_id===s.organizationId&&row.ownership_epoch===(BigInt(s.epoch)+1n).toString()&&row.worker_id===targetWorker&&row.status==='reconnecting'&&row.worker_lease_expires_at===null;
+ }),'Target recovery cohort changed or already authorized');
+ const updated=await c.query("UPDATE whatsapp_sessions SET worker_lease_expires_at=now()+interval '45 seconds',updated_at=now() WHERE ownership_instance_id=$1 AND deleted_at IS NULL AND worker_lease_expires_at IS NULL",[i.target_instance]);
+ check(updated.rowCount===i.cohort.length,'Recovery lease grant failed');
+ return {count:i.cohort.length,leaseMs:45000};
 }
