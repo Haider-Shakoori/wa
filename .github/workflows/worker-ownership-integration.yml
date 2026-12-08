@@ -51,3 +51,6 @@ jobs:
 
       - name: Validate stopped replacement container specification
         run: node --test ops/relaywa-edge-worker/stopped-runtime-spec.test.mjs
+
+      - name: Verify dynamically provisioned private API dispatch routes
+        run: node --test apps/api/test/fenced-dispatch-routing.test.mjs
