@@ -20,9 +20,9 @@ test('runtime fences reject old owner, stale generation, wrong attempt and histo
   await c.query('BEGIN');
   await c.query(`CREATE TEMP TABLE whatsapp_sessions(id text PRIMARY KEY,organization_id text,worker_id text,ownership_epoch bigint DEFAULT 0,deleted_at timestamptz,worker_lease_expires_at timestamptz,last_heartbeat_at timestamptz,updated_at timestamptz) ON COMMIT DROP;
  CREATE TEMP TABLE whatsapp_session_commands(id text PRIMARY KEY,session_id text,organization_id text,worker_id text,status text,attempts int,completed_at timestamptz,last_error text) ON COMMIT DROP;
- CREATE TEMP TABLE whatsapp_messages(id text PRIMARY KEY,session_id text,organization_id text,worker_id text,status text,attempts int,provider_message_id text,sent_at timestamptz,failed_at timestamptz,last_error text,bull_job_id text,retry_pending boolean DEFAULT false,updated_at timestamptz) ON COMMIT DROP;
+ CREATE TEMP TABLE whatsapp_messages(id text PRIMARY KEY,session_id text,organization_id text,worker_id text,status text,attempts int,provider_message_id text,sent_at timestamptz,failed_at timestamptz,last_error text,bull_job_id text,retry_pending boolean DEFAULT false,updated_at timestamptz,direction text DEFAULT 'outbound',message_type text DEFAULT 'text',max_attempts int DEFAULT 4,retry_expires_at timestamptz DEFAULT now()+interval '2 minutes',next_attempt_at timestamptz,claimed_at timestamptz) ON COMMIT DROP;
  INSERT INTO whatsapp_sessions(id,organization_id,worker_id,ownership_epoch,worker_lease_expires_at) VALUES ('s','o','primary',1,now()+interval '1 hour');
- INSERT INTO whatsapp_messages(id,session_id,organization_id,worker_id,status,attempts) VALUES ('m','s','o','primary','queued',1),('historical','s','o','primary','claimed',1),('old-generation','s','o','primary','queued',0);
+ INSERT INTO whatsapp_messages(id,session_id,organization_id,worker_id,status,attempts) VALUES ('m','s','o','primary','queued',1),('historical','s','o','primary','claimed',1),('old-generation','s','o','primary','queued',0),('retry','s','o','primary','queued',0);
  INSERT INTO whatsapp_session_commands(id,session_id,organization_id,worker_id,status,attempts) VALUES ('cmd','s','o','primary','queued',0);`);
  const sql=await readFile(new URL('../migrations/058_worker_claim_epochs.sql',import.meta.url),'utf8');await c.query(sql);await c.query(sql);
  const g={sessionId:'s',organizationId:'o',workerId:'primary',epoch:'1'};
@@ -41,6 +41,14 @@ test('runtime fences reject old owner, stale generation, wrong attempt and histo
  assert.equal(await f.completeOwnedCommand(c,cmd),true);
  assert.equal(await f.completeOwnedMessage(c,m,{kind:'sent',providerId:'test-id'}),true);
  assert.equal(await f.completeOwnedMessage(c,m,{kind:'failed',error:'late failure'}),false);
+ const retry={...g,id:'retry',attempt:'1'};
+ assert.equal(await f.claimWithOwnership(c,'message',retry,transition('message','retry')),true);
+ assert.deepEqual(await f.retryOwnedMessage(c,{...retry,epoch:'0'}),{ownershipAccepted:false,scheduled:false});
+ assert.deepEqual(await f.retryOwnedMessage(c,retry),{ownershipAccepted:true,scheduled:true});
+ assert.deepEqual(await f.retryOwnedMessage(c,retry),{ownershipAccepted:true,scheduled:true});
+ assert.equal(await f.completeOwnedMessage(c,retry,{kind:'sent',providerId:'late'}),false);
+ assert.equal(await f.claimWithOwnership(c,'message',{...retry,attempt:'2'},transition('message','retry')),true);
+ assert.deepEqual(await f.retryOwnedMessage(c,retry),{ownershipAccepted:false,scheduled:false});
  await c.query("UPDATE whatsapp_sessions SET worker_lease_expires_at=now()-interval '1 second'");
  assert.equal(await f.renewOwnedSession(c,g,45000),false);
  assert.equal(await f.lockRuntimeOwnership(c,{...g,workerId:'standby'},false),false);
