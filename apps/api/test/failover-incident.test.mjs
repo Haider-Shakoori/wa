@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import ts from 'typescript';
 import pg from 'pg';
 const source=await readFile(new URL('../src/worker-ownership/failover-incident.ts',import.meta.url),'utf8');
@@ -19,6 +19,7 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  const migration=await readFile(new URL('../migrations/060_failover_incident_journal.sql',import.meta.url),'utf8');
  await c.query(migration.replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
  await c.query(await readFile(new URL('../migrations/061_supervised_failback.sql',import.meta.url),'utf8'));
+ await c.query((await readFile(new URL('../migrations/062_failover_backup_records.sql',import.meta.url),'utf8')).replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
  const sourceInstance=randomUUID(),targetInstance=randomUUID();
  const plan={sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[1,2].map(()=>({sessionId:randomUUID(),organizationId:randomUUID(),workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}))};
  await c.query(`CREATE TEMP TABLE relaywa_runtime_instances(id uuid PRIMARY KEY,worker_id text,revoked_at timestamptz);
@@ -35,7 +36,17 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',plan),/already active/);
  const phase=(a,b,e={})=>f.recordFailoverPhase(c,incident,a,b,e);
  await assert.rejects(()=>phase('planned','auth_ready',{count:2}),/Invalid phase/);
- await phase('planned','fenced',{verified:true});await phase('fenced','backup_verified',{reference:'backup-test'});
+ await phase('planned','fenced',{verified:true});
+ await assert.rejects(()=>phase('fenced','backup_verified',{reference:'backup-test'}),/Backup cohort incomplete/);
+ const records=plan.sessions.map(s=>({sessionId:s.sessionId,backupId:randomUUID(),archiveSha256:'a'.repeat(64),manifest:{sha256:'b'.repeat(64),files:2,entries:3,bytes:20},keyReference:'test-key-v1'}));
+ await assert.rejects(()=>f.recordFailoverBackup(c,incident,{...records[0],sessionId:randomUUID()}),/Invalid backup/);
+ for(const record of records)await f.recordFailoverBackup(c,incident,record);
+ await assert.rejects(()=>f.recordFailoverBackup(c,incident,records[0]),/already exists/);
+ const stored=await f.readFailoverBackupRecord(c,incident,records[0].sessionId);
+ assert.equal(stored.source_instance,sourceInstance);assert.equal(stored.source_epoch,'1');assert.equal(stored.tree_sha256,'b'.repeat(64));assert.equal(stored.key_reference,'test-key-v1');
+ const ref='cohort:'+createHash('sha256').update(JSON.stringify(records.map(b=>[b.sessionId,'encrypted:'+b.backupId+':'+b.archiveSha256]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0))).digest('hex');
+ await assert.rejects(()=>phase('fenced','backup_verified',{reference:'wrong'}),/reference mismatch/);
+ await phase('fenced','backup_verified',{reference:ref});
  await f.recordFailoverAuthMove(c,incident,plan.sessions[0].sessionId,'auth-a');
  await assert.rejects(()=>phase('backup_verified','auth_ready',{count:2}),/cohort incomplete/);
  await assert.rejects(()=>f.recordFailoverAuthMove(c,incident,plan.sessions[0].sessionId,'auth-a'),/already recorded/);
