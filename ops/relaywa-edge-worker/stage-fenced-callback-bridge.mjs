@@ -1,6 +1,7 @@
 import {readFile,writeFile,mkdir,cp,realpath,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {patchLegacyBridge,patchLegacySession,patchLegacyDirectory,patchLegacyMessages} from './patch-legacy-ownership-guards.mjs';
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const [liveInput,outInput]=process.argv.slice(2);
 if(!liveInput||!outInput)throw Error('Usage: stage-fenced-callback-bridge.mjs <production API src snapshot> <new staging src directory>');
@@ -11,6 +12,10 @@ await mkdir(out,{recursive:false});
 for(const entry of await readdir(live))await cp(resolve(live,entry),resolve(out,entry),{recursive:true,errorOnExist:true,force:false});
 await cp(resolve(repo,'apps/api/src/worker-ownership'),resolve(out,'worker-ownership'),{recursive:true,errorOnExist:true,force:false});
 await cp(resolve(repo,'ops/relaywa-edge-worker/fenced-worker-callback.controller.ts'),resolve(out,'worker-bridge/fenced-worker-callback.controller.ts'),{errorOnExist:true,force:false});
+for(const [file,patch] of [['worker-bridge.controller.ts',patchLegacyBridge],['worker-session.controller.ts',patchLegacySession],['worker-directory.controller.ts',patchLegacyDirectory],['worker-messages.controller.ts',patchLegacyMessages]]){
+ const path=resolve(out,'worker-bridge',file);
+ await writeFile(path,patch(await readFile(path,'utf8')));
+}
 const modulePath=resolve(out,'app.module.ts');
 let source=await readFile(modulePath,'utf8');
 const anchor='controllers: [AppController, WorkerBridgeController,';
