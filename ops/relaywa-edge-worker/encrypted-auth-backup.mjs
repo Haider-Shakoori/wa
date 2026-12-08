@@ -3,11 +3,12 @@
 // No plaintext archive on disk, no secret in command arguments or logs.
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
 import {constants} from 'node:fs';
-import {open,lstat,realpath,link,unlink} from 'node:fs/promises';
+import {open,lstat,realpath,link,unlink,mkdir,rm,rename} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {Transform,Writable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {resolve,relative,join,isAbsolute} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {authTreeDigest} from './cold-auth-handoff.mjs';
 const check=(v,m)=>{if(!v)throw Error(m)};
 const magic=Buffer.from('RWAUTH01');
@@ -93,6 +94,62 @@ export async function createEncryptedAuthBackup({authRoot,backupRoot,backupId,ke
   if(child&&child.exitCode===null){child.kill('SIGKILL');await done?.catch(()=>{})}
   if(fd)await fd.close().catch(()=>{});
   if(owned&&tmp)await unlink(tmp).catch(()=>{});
+  secret.fill(0);
+ }
+}
+
+// Restore only into a fresh isolated reservation, never over current auth.
+// The caller supplies the expected digests from a trusted recovery record,
+// and explicitly confirms that recovering this older snapshot is authorized.
+// The resulting path is not a live runtime mount.
+export async function restoreEncryptedAuthBackup({backupRoot,backupId,restoreRoot,restoreId,key,expectedArchiveSha256,expectedManifest,authorizeRecovery,verifyFence,maxBytes=3*1024**3}){
+ const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
+ check(uuid(backupId)&&uuid(restoreId)&&backupId!==restoreId,'Invalid recovery identifiers');
+ check(Buffer.isBuffer(key)&&key.length===32&&Number.isSafeInteger(maxBytes)&&maxBytes>0,'Invalid restore key or size limit');
+ check(typeof expectedArchiveSha256==='string'&&/^[a-f0-9]{64}$/.test(expectedArchiveSha256)&&expectedManifest&&/^[a-f0-9]{64}$/.test(expectedManifest.sha256),'Trusted recovery digests required');
+ check(typeof authorizeRecovery==='function'&&typeof verifyFence==='function','Supervised recovery and fence verification required');
+ const secret=Buffer.from(key);
+ let reservation,owned=false,fd,child,done;
+ const verify=async()=>{check(await verifyFence()===true,'Physical fence not verified');check(await authorizeRecovery({backupId,restoreId,expectedArchiveSha256})===true,'Backup recovery not authorized')};
+ try{
+  await verify();
+  const backup=await privateDir(backupRoot),target=await privateDir(restoreRoot);
+  check(!inside(backup,target)&&!inside(target,backup),'Backup and restore directories must be separate');
+  const file=join(backup,backupId+'.rwauth');
+  const verified=await verifyEncryptedAuthBackup(file,secret,{maxBytes});
+  check(verified.archiveSha256===expectedArchiveSha256,'Archive digest does not match recovery record');
+  await verify();
+  reservation=join(target,restoreId);
+  await mkdir(reservation,{mode:0o700});owned=true;
+  const staging=join(reservation,'staged'),published=join(reservation,'verified-profile');
+  await mkdir(staging,{mode:0o700});
+  fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+  const stat=await fd.stat();
+  check(stat.isFile()&&stat.nlink===1&&(stat.mode&0o077)===0&&stat.size>headerSize+tagSize&&stat.size<=headerSize+tagSize+maxBytes,'Invalid encrypted backup file');
+  const header=Buffer.alloc(headerSize),tag=Buffer.alloc(tagSize);
+  check((await fd.read(header,0,headerSize,0)).bytesRead===headerSize&&header.subarray(0,magic.length).equals(magic),'Invalid backup header');
+  check((await fd.read(tag,0,tagSize,stat.size-tagSize)).bytesRead===tagSize,'Invalid backup tag');
+  const decipher=createDecipheriv('aes-256-gcm',secret,header.subarray(magic.length));decipher.setAAD(header);decipher.setAuthTag(tag);
+  const hash=createHash('sha256');
+  child=spawn('/usr/bin/python3',['-I',fileURLToPath(new URL('./extract-auth-archive.py',import.meta.url)),staging,String(maxBytes),'100000'],{stdio:['pipe','ignore','ignore']});
+  done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>code===0?resolve():reject(Error('Safe archive extraction failed')))});done.catch(()=>{});
+  await pipeline(fd.createReadStream({start:headerSize,end:stat.size-tagSize-1,autoClose:false}),decipher,digestStream(hash,maxBytes),child.stdin);
+  await done;
+  check(hash.digest('hex')===expectedArchiveSha256,'Archive changed during restoration');
+  const actual=await authTreeDigest(staging);
+  check(actual.sha256===expectedManifest.sha256&&actual.files===expectedManifest.files&&actual.entries===expectedManifest.entries&&actual.bytes===expectedManifest.bytes,'Restored auth tree integrity mismatch');
+  await verify();
+  await rename(staging,published);
+  for(const dirPath of [reservation,target]){
+   const dir=await open(dirPath,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+   try{await dir.sync()}finally{await dir.close()}
+  }
+  owned=false;
+  return Object.freeze({verified:true,profilePath:published,manifest:actual,reference:'restored:'+restoreId+':'+actual.sha256});
+ }finally{
+  if(child&&child.exitCode===null){child.kill('SIGKILL');await done?.catch(()=>{})}
+  if(fd)await fd.close().catch(()=>{});
+  if(owned&&reservation)await rm(reservation,{recursive:true,force:true});
   secret.fill(0);
  }
 }
