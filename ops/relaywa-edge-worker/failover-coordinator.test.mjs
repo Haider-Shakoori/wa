@@ -23,7 +23,7 @@ function fixture(patch={}){
   async verifyEncryptedBackup(){return {verified:true,reference:'backup-1'}},
   async moveAuth(id,plan,session){state.steps.push('move-'+session.sessionId);return {verified:true,sessionId:session.sessionId,reference:'auth-'+session.sessionId}},
   async recordAuthMove(id,sessionId,reference){assert.equal(id,state.incident);state.moved.push({sessionId,reference})},
-  async transferOwnership(id,plan,moves){assert.equal(state.phase,'auth_ready');assert.deepEqual(moves,state.moved);state.steps.push('transfer');return {committed:true,count:plan.sessions.length}},
+  async transferOwnership(id,plan,moves){assert.equal(state.phase,'auth_ready');assert.deepEqual(moves,state.moved);state.steps.push('transfer');state.phase='ownership_transferred';state.steps.push(state.phase);return {committed:true,phase:state.phase,count:plan.sessions.length}},
   async startTarget(){assert.equal(state.phase,'ownership_transferred');state.steps.push('start-target')},
   async verifyTarget(){return {sourceStillFenced:true,routingVerified:true,recoveredSessions:2}},
   async finishIncident(id,policy){assert.equal(state.phase,'verified');assert.deepEqual(policy,{cooldownUntil:now+600000,manualFailback:true});state.incident=null;state.snapshot.cooldownUntil=policy.cooldownUntil},
