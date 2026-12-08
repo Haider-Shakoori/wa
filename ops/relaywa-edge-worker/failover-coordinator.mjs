@@ -5,14 +5,16 @@ const requiredGates=['runtimeEpochEnforced','legacyPathsFenced','instanceEnrollm
 const check=(v,m)=>{if(!v)throw Error(m)};
 const validId=v=>typeof v==='string'&&/^[a-zA-Z0-9._:-]{1,160}$/.test(v);
 const age=(now,v)=>Number.isFinite(v)&&v<=now?now-v:Infinity;
-export function evaluateFailover(snapshot,now=Date.now()){
+function evaluate(snapshot,now,manual=false){
  if(!snapshot||!Number.isFinite(now))return {action:'hold',reason:'invalid-observation'};
  if(snapshot.enabled!==true||!requiredGates.every(k=>snapshot.gates?.[k]===true))return {action:'hold',reason:'activation-gates-incomplete'};
  if(snapshot.openIncident||snapshot.manualHold||snapshot.cooldownUntil>now)return {action:'hold',reason:'incident-or-cooldown'};
  if(snapshot.apiHealthy!==true||snapshot.databaseHealthy!==true||snapshot.hostHealthy!==true)return {action:'hold',reason:'control-plane-unavailable'};
  if(age(now,snapshot.observedAt)>15000)return {action:'hold',reason:'stale-observation'};
- if(!Number.isFinite(snapshot.primaryHeartbeatAt)||snapshot.primaryHeartbeatAt>now)return {action:'hold',reason:'missing-heartbeat-evidence'};
- if(age(now,snapshot.primaryHeartbeatAt)<120000)return {action:'hold',reason:'primary-heartbeat-recent'};
+ if(!manual){
+  if(!Number.isFinite(snapshot.primaryHeartbeatAt)||snapshot.primaryHeartbeatAt>now)return {action:'hold',reason:'missing-heartbeat-evidence'};
+  if(age(now,snapshot.primaryHeartbeatAt)<120000)return {action:'hold',reason:'primary-heartbeat-recent'};
+ }else if(snapshot.sourceDrained!==true||snapshot.newDispatchBlocked!==true||snapshot.targetFreshlyProvisioned!==true)return {action:'hold',reason:'supervised-failback-not-ready'};
  if(!Number.isFinite(snapshot.standbyHeartbeatAt)||age(now,snapshot.standbyHeartbeatAt)>45000||snapshot.standbyMode!=='heartbeat-only')return {action:'hold',reason:'standby-not-ready'};
  // A stalled or partitioned but running process is not a proven crash.
  // Automatic promotion is restricted to independently observed stopped
@@ -25,20 +27,41 @@ export function evaluateFailover(snapshot,now=Date.now()){
   if(!s||!validId(s.sessionId)||!validId(s.organizationId)||s.workerId!==snapshot.sourceWorker||s.instanceId!==snapshot.sourceInstance||typeof s.epoch!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(s.epoch)||BigInt(s.epoch)>=9223372036854775807n||!['baileys','chromium'].includes(s.engine)||ids.has(s.sessionId))return {action:'hold',reason:'invalid-source-cohort'};
   ids.add(s.sessionId);
  }
- return {action:'promote',reason:'confirmed-process-crash'};
+ return {action:'promote',reason:manual?'supervised-failback':'confirmed-process-crash'};
+}
+
+export function evaluateFailover(snapshot,now=Date.now()){return evaluate(snapshot,now,false)}
+
+const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
+function cohortKey(sessions){
+ return JSON.stringify(sessions.map(s=>[s.sessionId,s.organizationId,s.workerId,s.instanceId,s.epoch,s.engine]).sort((a,b)=>a[0].localeCompare(b[0])));
+}
+// A separate, explicit manual entry point. No use by periodic automatic ticks.
+// The privileged host must verify a real operator approval and completed
+// previous incident; the DB independently validates the reversal binding.
+export async function runSupervisedFailbackCycle(driver,approval){
+ if(!approval||!uuid(approval.id)||!uuid(approval.priorIncidentId)||typeof driver.verifyFailbackApproval!=='function')return {action:'hold',reason:'failback-approval-required'};
+ return runCycle(driver,approval);
 }
 
 // beginIncident must atomically reserve the entire worker cohort, persist the
 // intent and reject existing incidents. withHostLock must be host-wide, not a
 // JS mutex. recordPhase must durably CAS the previous phase. An interrupted
 // incident blocks further ticks until supervised inspection.
-export async function runFailoverCycle(driver){
+export async function runFailoverCycle(driver){return runCycle(driver,null)}
+async function runCycle(driver,approval){
  return driver.withHostLock(async()=>{
   const snapshot=await driver.observe();
-  const decision=evaluateFailover(snapshot,driver.now());
+  const now=driver.now();
+  const decision=evaluate(snapshot,now,Boolean(approval));
   if(decision.action!=='promote')return decision;
+  if(approval){
+   if(approval.sourceInstance!==snapshot.sourceInstance||approval.targetInstance!==snapshot.targetInstance||approval.sourceWorker!==snapshot.sourceWorker||approval.targetWorker!==snapshot.targetWorker||!Array.isArray(approval.sessions)||cohortKey(approval.sessions)!==cohortKey(snapshot.sessions)||!Number.isFinite(approval.expiresAt)||approval.expiresAt<=now||approval.expiresAt>now+300000)return {action:'hold',reason:'failback-approval-binding-mismatch'};
+   if(await driver.verifyFailbackApproval(approval,snapshot)!==true)return {action:'hold',reason:'failback-approval-unverified'};
+  }
   // Capture only identifiers; no message bodies, auth secrets or tokens.
   const plan=Object.freeze({
+   ...(approval?{mode:'failback',approvalId:approval.id,priorIncidentId:approval.priorIncidentId}:{}),
    sourceWorker:snapshot.sourceWorker,targetWorker:snapshot.targetWorker,
    sourceInstance:snapshot.sourceInstance,targetInstance:snapshot.targetInstance,
    sessions:Object.freeze(snapshot.sessions.map(s=>Object.freeze({sessionId:s.sessionId,organizationId:s.organizationId,workerId:s.workerId,instanceId:s.instanceId,epoch:s.epoch,engine:s.engine})))
