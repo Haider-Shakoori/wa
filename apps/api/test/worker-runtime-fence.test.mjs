@@ -5,7 +5,17 @@ import ts from 'typescript';
 import pg from 'pg';
 const src=await readFile(new URL('../src/worker-ownership/runtime-fence.ts',import.meta.url),'utf8');
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const f=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const fenceUrl='data:text/javascript;base64,'+Buffer.from(js).toString('base64');
+const f=await import(fenceUrl);
+const routerSource=await readFile(new URL('../src/worker-ownership/fenced-callback.ts',import.meta.url),'utf8');
+const routerJs=ts.transpileModule(routerSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace("'./runtime-fence'",JSON.stringify(fenceUrl));
+const {handleFencedCallback}=await import('data:text/javascript;base64,'+Buffer.from(routerJs).toString('base64'));
+test('callback router denies untrusted worker identifiers and unsupported paths before SQL',async()=>{
+ const unexpected=()=>{throw Error('unexpected transaction')};
+ const body={workerId:'primary',sessionId:'s',organizationId:'o',ownershipEpoch:'1'};
+ assert.deepEqual(await handleFencedCallback(unexpected,{workerId:'other'},'/sessions/status',body,unexpected),{ownershipAccepted:false});
+ assert.deepEqual(await handleFencedCallback(unexpected,{workerId:'primary'},'/commands/claim',body,unexpected),{ownershipAccepted:false});
+});
 test('malformed or unsafe grants fail without querying the database',async()=>{
  const c={query:()=>{throw Error('unexpected SQL')}};
  for(const epoch of ['-1','01','9223372036854775808','1e2',1,null])assert.equal(await f.lockRuntimeOwnership(c,{sessionId:'s',organizationId:'o',workerId:'w',epoch}),false);
@@ -27,6 +37,12 @@ test('runtime fences reject old owner, stale generation, wrong attempt and histo
  const sql=await readFile(new URL('../migrations/058_worker_claim_epochs.sql',import.meta.url),'utf8');await c.query(sql);await c.query(sql);
  const g={sessionId:'s',organizationId:'o',workerId:'primary',epoch:'1'};
  const m={...g,id:'m',attempt:'2'},cmd={...g,id:'cmd',attempt:'1'};
+ const body={workerId:'primary',sessionId:'s',organizationId:'o',ownershipEpoch:'1'};
+ const tx=fn=>fn(c),principal={workerId:'primary'};
+ let delegated=0;const delegate=async(client,path,input)=>{assert.equal(client,c);assert.equal(input.ownershipEpoch,'1');delegated++;return {ok:true}};
+ assert.deepEqual(await handleFencedCallback(tx,principal,'/sessions/profile',body,delegate),{ok:true,ownershipAccepted:true});
+ assert.deepEqual(await handleFencedCallback(tx,principal,'/sessions/profile',{...body,ownershipEpoch:'0'},delegate),{ownershipAccepted:false});
+ assert.equal(delegated,1);
  assert.equal(await f.renewOwnedSession(c,g,45000),true);
  assert.equal(await f.lockRuntimeOwnership(c,{...g,organizationId:'other'}),false);
  assert.equal(await f.lockRuntimeOwnership(c,{...g,workerId:'standby'}),false);
