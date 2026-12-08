@@ -1,0 +1,32 @@
+name: Outbound reliability integration
+on:
+  push:
+    branches: [feat/message-reliability-monitoring-20261208]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: reliability_test
+          POSTGRES_PASSWORD: reliability_test
+          POSTGRES_DB: relaywa_reliability_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U reliability_test -d relaywa_reliability_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: {version: '12.9.1', run_install: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: pnpm install --filter @wa/api --no-frozen-lockfile --ignore-scripts
+      - name: Verify read-only reporting in disposable PostgreSQL
+        env:
+          RELAYWA_RELIABILITY_TEST_DATABASE_URL: postgresql://reliability_test:reliability_test@127.0.0.1:5432/relaywa_reliability_test
+        run: node --test apps/api/test/outbound-reliability.test.mjs
