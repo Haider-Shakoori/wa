@@ -1,0 +1,20 @@
+[Unit]
+Description=RelayWA standby Worker 02 heartbeat-only loopback bridge
+Requires=docker.service
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+ExecStart=/bin/sh -c 'exec /usr/bin/docker exec -i relaywa-api-candidate-20261109 node - < /opt/relaywa-standby-heartbeat/heartbeat.cjs'
+ExecStop=-/usr/bin/docker exec relaywa-api-candidate-20261109 node -e 'const fs=require("fs");for(const pid of fs.readdirSync("/proc").filter(x=>/^\\d+$/.test(x))){try{if(fs.readFileSync("/proc/"+pid+"/cmdline","utf8").replace(/\\0/g,"").trim()==="relaywa-standby-heartbeat")process.kill(Number(pid),"SIGTERM")}catch{}}'
+Restart=always
+RestartSec=5s
+TimeoutStopSec=10s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
