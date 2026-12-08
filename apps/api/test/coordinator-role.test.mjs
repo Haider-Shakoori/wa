@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 async function load(name){
  const src=await readFile(new URL('../src/worker-ownership/'+name+'.ts',import.meta.url),'utf8');
@@ -25,7 +27,7 @@ test('restricted coordinator can enroll and authorize but cannot read payloads o
  for(const name of ['057_worker_ownership_foundation.sql','058_worker_claim_epochs.sql','059_runtime_instance_identity.sql','060_failover_incident_journal.sql','061_supervised_failback.sql','062_failover_backup_records.sql','063_primary_enrollment.sql','064_dynamic_runtime_admission.sql']){
   await c.query(await readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
  }
- const grants=(await readFile(new URL('../../../ops/relaywa-edge-worker/coordinator-role.sql',import.meta.url),'utf8')).replaceAll('relaywa_failover_coordinator',role).replaceAll('public.',schema+'.').replace('SCHEMA public','SCHEMA '+schema).replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,'');
+ const grants=execFileSync(process.execPath,[fileURLToPath(new URL('../../../ops/relaywa-edge-worker/render-coordinator-role.mjs',import.meta.url)),schema],{encoding:'utf8'}).replaceAll('relaywa_failover_coordinator',role).replace(/^BEGIN;$/m,'').replace(/^COMMIT;$/m,'');
  await c.query(grants);
  const instanceId=randomUUID(),sessionId=randomUUID(),organizationId=randomUUID(),workerId='fixture';
  await c.query("INSERT INTO whatsapp_sessions(id,organization_id,worker_id,engine,status) VALUES($1,$2,$3,'baileys','connected')",[sessionId,organizationId,workerId]);
