@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,readFile,rm,lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
-import {provisionTargetCredentials,prepareTargetManifest} from './provision-fenced-target.mjs';
+import {provisionTargetCredentials,prepareTargetManifest,publishTargetRoute} from './provision-fenced-target.mjs';
 test('private target credentials and manifest bind unique instance and transferred auth directory',async()=>{
  const root=await mkdtemp(join(tmpdir(),'relaywa-target-provision-'));
  try{
@@ -22,6 +22,12 @@ test('private target credentials and manifest bind unique instance and transferr
   assert.notEqual(callback,dispatch);assert.equal(enrolled.tokenSha256,createHash('sha256').update(callback).digest('hex'));
   assert.equal((await lstat(join(dir,'callback.token'))).mode&0o777,0o600);
   await assert.rejects(()=>provisionTargetCredentials(options),{code:'EEXIST'});
+  const routeRoot=join(root,'routes');await mkdir(routeRoot,{mode:0o700});
+  await assert.rejects(()=>publishTargetRoute({controlRoot,routeRoot,instanceId,verifyFence:async()=>false}),/fence/);
+  assert.equal((await publishTargetRoute({controlRoot,routeRoot,instanceId,verifyFence:async()=>true})).verified,true);
+  const published=await readFile(join(routeRoot,instanceId+'.json'),'utf8');
+  assert.equal(JSON.parse(published).secret,dispatch);assert.ok(!published.includes(callback));
+  await assert.rejects(()=>publishTargetRoute({controlRoot,routeRoot,instanceId,verifyFence:async()=>true}),{code:'EEXIST'});
   const prepare={...options,manifest:[{id,organization_id:randomUUID(),worker_id:'standby',ownership_instance_id:instanceId,ownership_epoch:'2',engine:'baileys',status:'reconnecting',authRoot}],authMounts:{baileys:{hostRoot,containerRoot:'/data/fenced-auth/baileys'}},verifyRoute:async()=>true};
   await assert.rejects(()=>prepareTargetManifest({...prepare,verifyRoute:async()=>false}),/route/);
   await assert.rejects(()=>prepareTargetManifest({...prepare,manifest:[{...prepare.manifest[0],ownership_instance_id:randomUUID()}]}),/binding/);
