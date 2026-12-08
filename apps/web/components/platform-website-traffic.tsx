@@ -18,6 +18,8 @@ type TrafficReport={
     accountsByMethod:Array<{method:string;accounts:number}>;
     attemptsByProvider?:Array<{provider:string;attempts:number;created:number;existing_accounts:number;failed:number;cancelled:number;presumed_abandoned:number;pending:number}>;
     failureReasons?:Array<{provider:string;reason:string;attempts:number}>;
+    workspaceConversion?:{workspaces:number;connected:number;paid:number;connected_and_paid:number};
+    conversionNote?:string;
     countries:Array<{country_code:string;views:number;daily_unique_visitors:number}>;
     sources:Array<{source:string;views:number}>;
     note:string;
@@ -113,6 +115,16 @@ export function PlatformWebsiteTraffic({token}:{token:string}){
         {report.registration.attemptsByProvider?.length ? report.registration.attemptsByProvider.map(row=><div className="website-traffic-list-row" key={row.provider}><span>{row.provider} · {number(row.created)} new accounts · {number(row.existing_accounts)} existing · {number(row.failed)} failed · {number(row.cancelled)} cancelled · {number(row.presumed_abandoned)} presumed abandoned · {number(row.pending)} pending</span><b>{number(row.attempts)} attempts</b></div>) : <p className="muted">No tracked attempts yet.</p>}
         <h4>Registration failure reasons</h4>
         {report.registration.failureReasons?.map(row=><div className="website-traffic-list-row" key={row.provider+':'+row.reason}><span>{row.provider} · {row.reason.replaceAll('_',' ')}</span><b>{number(row.attempts)}</b></div>)}
+        <h4>New workspace conversion</h4>
+        {report.registration.workspaceConversion && (()=>{const c=report.registration.workspaceConversion;const pct=(n:number)=>c.workspaces?((n/c.workspaces)*100).toFixed(1)+'%':'—';return <>
+          <div className="website-traffic-stats">
+            <div className="panel"><span>New workspaces</span><strong>{number(c.workspaces)}</strong></div>
+            <div className="panel"><span>WhatsApp connected</span><strong>{number(c.connected)}</strong><small>{pct(c.connected)} of new workspaces</small></div>
+            <div className="panel"><span>Paid customers</span><strong>{number(c.paid)}</strong><small>{pct(c.paid)} of new workspaces</small></div>
+            <div className="panel"><span>Connected and paid</span><strong>{number(c.connected_and_paid)}</strong><small>{pct(c.connected_and_paid)} of new workspaces</small></div>
+          </div>
+          <p className="muted">{report.registration.conversionNote}</p>
+        </>;})()}
         <h4>Registration visitors by country</h4>
         {report.registration.countries.map(row=><div className="website-traffic-list-row" key={row.country_code}><span>{countryName(row.country_code)} · {number(row.daily_unique_visitors)} estimated visitors</span><b>{number(row.views)} views</b></div>)}
         <h4>Registration traffic sources</h4>
