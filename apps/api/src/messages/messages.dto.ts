@@ -30,6 +30,11 @@ class DispatchOptionsDto {
 }
 
 export class SendTextMessageDto extends DispatchOptionsDto {
+  // Explicit caller deadline: do not resend time-sensitive text after expiry.
+  @IsOptional()
+  @IsDateString({strict:true})
+  retryExpiresAt?: string;
+
   @IsString()
   @MinLength(7)
   @MaxLength(32)
