@@ -10,6 +10,9 @@ const f=await import('data:text/javascript;base64,'+Buffer.from(js).toString('ba
 const transferSource=await readFile(new URL('../src/worker-ownership/transfer-fenced-ownership.ts',import.meta.url),'utf8');
 const transferJs=ts.transpileModule(transferSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {transferFencedOwnership,inspectFailoverTransfer,authorizeTargetRecovery}=await import('data:text/javascript;base64,'+Buffer.from(transferJs).toString('base64'));
+const admissionSource=await readFile(new URL('../src/worker-ownership/dynamic-runtime-admission.ts',import.meta.url),'utf8');
+const admissionJs=ts.transpileModule(admissionSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {closeAdmissionForHandoff,openAdmissionAfterHandoff}=await import('data:text/javascript;base64,'+Buffer.from(admissionJs).toString('base64'));
 const url=process.env.RELAYWA_OWNERSHIP_TEST_DATABASE_URL;
 test('durable failover phases enforce complete cohort and retain manual recovery and cooldown',{skip:!url},async()=>{
  const parsed=new URL(url);assert.equal(parsed.pathname,'/relaywa_ownership_test');assert.ok(['localhost','127.0.0.1'].includes(parsed.hostname));
@@ -20,7 +23,7 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await c.query(migration.replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
  await c.query(await readFile(new URL('../migrations/061_supervised_failback.sql',import.meta.url),'utf8'));
  await c.query((await readFile(new URL('../migrations/062_failover_backup_records.sql',import.meta.url),'utf8')).replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
- await c.query(`CREATE TEMP TABLE relaywa_runtime_admission(id text PRIMARY KEY,instance_id uuid,accepting boolean);`);
+ await c.query(`CREATE TEMP TABLE relaywa_runtime_admission(id text PRIMARY KEY,instance_id uuid,accepting boolean,updated_at timestamptz);`);
  const sourceInstance=randomUUID(),targetInstance=randomUUID();
  const plan={sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[1,2].map(()=>({sessionId:randomUUID(),organizationId:randomUUID(),workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}))};
  await c.query(`CREATE TEMP TABLE relaywa_runtime_instances(id uuid PRIMARY KEY,worker_id text,revoked_at timestamptz);
@@ -33,6 +36,13 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await c.query("INSERT INTO whatsapp_session_commands VALUES('old-command',$1,'claimed',1,1)",[plan.sessions[0].sessionId]);
  const messages=(await c.query('SELECT * FROM whatsapp_messages ORDER BY id')).rows;
  const commands=(await c.query('SELECT * FROM whatsapp_session_commands ORDER BY id')).rows;
+ await c.query("INSERT INTO relaywa_runtime_admission(id,instance_id,accepting) VALUES('global',$1,true)",[sourceInstance]);
+ await c.query('SAVEPOINT before_admission_closure');
+ await assert.rejects(()=>closeAdmissionForHandoff(c,{...plan,sessions:plan.sessions.slice(0,1)}),/inventory changed before handoff/);
+ await c.query('ROLLBACK TO SAVEPOINT before_admission_closure');
+ assert.equal((await c.query("SELECT accepting FROM relaywa_runtime_admission WHERE id='global'")).rows[0].accepting,true);
+ await closeAdmissionForHandoff(c,plan);
+ assert.equal((await c.query("SELECT accepting FROM relaywa_runtime_admission WHERE id='global'")).rows[0].accepting,false);
  const incident=await f.beginFailoverIncident(c,'test-host',plan);
  await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',plan),/already active/);
  const phase=(a,b,e={})=>f.recordFailoverPhase(c,incident,a,b,e);
@@ -63,7 +73,7 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await c.query("INSERT INTO whatsapp_sessions VALUES('unexpected','tenant','primary',NULL,0,'baileys','logged_out',NULL,NULL,now())");
  await assert.rejects(()=>transferFencedOwnership(c,incident,'test-host','standby',moves),/inventory changed/);
  await c.query("DELETE FROM whatsapp_sessions WHERE id='unexpected'");
- await c.query("INSERT INTO relaywa_runtime_admission VALUES('global',$1,true)",[sourceInstance]);
+ await c.query("UPDATE relaywa_runtime_admission SET accepting=true WHERE id='global'");
  await assert.rejects(()=>transferFencedOwnership(c,incident,'test-host','standby',moves),/Close runtime admission/);
  await c.query("UPDATE relaywa_runtime_admission SET accepting=false");
  await c.query("SAVEPOINT transfer_rollback");
@@ -84,6 +94,10 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await phase('ownership_transferred','target_started');
  await assert.rejects(()=>f.finishFailoverIncident(c,incident),/not verified/);
  await phase('target_started','verified',{count:2});await f.finishFailoverIncident(c,incident);
+ await assert.rejects(()=>openAdmissionAfterHandoff(c,incident,targetInstance),/not connected with live leases/);
+ await c.query("UPDATE whatsapp_sessions SET status='connected' WHERE ownership_instance_id=$1",[targetInstance]);
+ await openAdmissionAfterHandoff(c,incident,targetInstance);
+ assert.deepEqual((await c.query("SELECT instance_id::text,accepting FROM relaywa_runtime_admission WHERE id='global'")).rows[0],{instance_id:targetInstance,accepting:true});
  await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',plan),/already active/);
  // Explicit failback reverses the latest ownership into a fresh primary.
  await c.query("UPDATE relaywa_failover_incidents SET cooldown_until=now()-interval '1 second' WHERE id=$1",[incident]);
