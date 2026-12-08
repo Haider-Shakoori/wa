@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { OUTBOUND_RELIABILITY_SQL, reliabilityDays } from './outbound-reliability.sql';
 import type { UpdateMessagingSafetyDto, UpdatePlatformSubscriptionDto, UpdateTenantMemberStatusDto, UpdateTenantSuspensionDto, UpdatePlatformAdminRoleDto, AddPlatformAdministratorDto, WebsitePlanDto } from './platform-admin.dto';
 import { DatabaseService } from '../database/database.service';
 import { SqliteMessageHistoryService } from '../message-history/sqlite-message-history.service';
@@ -76,6 +77,16 @@ export class PlatformAdminService {
     ]);
     return { messageTrend: messageTrend.rows, tenantTrend: tenantTrend.rows,
       alertSummary: alertSummary.rows, alerts: recentAlerts.rows };
+  }
+
+  async outboundReliability(daysInput?: string) {
+    const days = reliabilityDays(daysInput);
+    if (days === null) throw new BadRequestException('Days must be 7, 30, or 90');
+    const result = await this.db.query(OUTBOUND_RELIABILITY_SQL, [days]);
+    return {
+      days, generatedAt: new Date().toISOString(), metrics: result.rows[0],
+      note: 'Counts use messages created in the selected rolling period; pending retries and uncertain claims are current totals. Sent means submission, not confirmed delivery. Matching event evidence is for investigation only.',
+    };
   }
 
   async monitoringOverview() {
