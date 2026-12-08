@@ -18,6 +18,7 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await c.query('BEGIN');await c.query('SET LOCAL search_path=pg_temp,pg_catalog');
  const migration=await readFile(new URL('../migrations/060_failover_incident_journal.sql',import.meta.url),'utf8');
  await c.query(migration.replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
+ await c.query(await readFile(new URL('../migrations/061_supervised_failback.sql',import.meta.url),'utf8'));
  const sourceInstance=randomUUID(),targetInstance=randomUUID();
  const plan={sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[1,2].map(()=>({sessionId:randomUUID(),organizationId:randomUUID(),workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}))};
  await c.query(`CREATE TEMP TABLE relaywa_runtime_instances(id uuid PRIMARY KEY,worker_id text,revoked_at timestamptz);
@@ -69,6 +70,16 @@ test('durable failover phases enforce complete cohort and retain manual recovery
  await assert.rejects(()=>f.finishFailoverIncident(c,incident),/not verified/);
  await phase('target_started','verified',{count:2});await f.finishFailoverIncident(c,incident);
  await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',plan),/already active/);
+ // Explicit failback reverses the latest ownership into a fresh primary.
+ await c.query("UPDATE relaywa_failover_incidents SET cooldown_until=now()-interval '1 second' WHERE id=$1",[incident]);
+ const freshPrimary=randomUUID();
+ await c.query("INSERT INTO relaywa_runtime_instances VALUES($1,'primary',NULL)",[freshPrimary]);
+ const reverse={mode:'failback',approvalId:randomUUID(),priorIncidentId:incident,sourceWorker:'standby',targetWorker:'primary',sourceInstance:targetInstance,targetInstance:freshPrimary,sessions:plan.sessions.map(s=>({...s,workerId:'standby',instanceId:targetInstance,epoch:'2'}))};
+ await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',{...reverse,targetInstance:sourceInstance}),/fresh target identity mismatch/);
+ await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',{...reverse,sessions:reverse.sessions.slice(0,1)}),/cohort changed/);
+ const reverseId=await f.beginFailoverIncident(c,'test-host',reverse);
+ const reversal=(await c.query('SELECT operation_kind,approval_id,prior_incident_id FROM relaywa_failover_incidents WHERE id=$1',[reverseId])).rows[0];
+ assert.deepEqual(reversal,{operation_kind:'failback',approval_id:reverse.approvalId,prior_incident_id:incident});
  const second=await f.beginFailoverIncident(c,'test-host-2',plan);
  await f.requireFailoverManualRecovery(c,second);
  await assert.rejects(()=>f.recordFailoverPhase(c,second,'planned','fenced',{verified:true}),/not eligible/);
