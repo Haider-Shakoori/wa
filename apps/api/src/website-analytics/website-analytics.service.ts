@@ -1,6 +1,7 @@
 import { Injectable, BadRequestException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import { isIP } from 'node:net';
+import { workspaceConversionSql } from './workspace-conversion.sql';
 
 export type WebsiteView = {
   visitorKey: string;
@@ -191,10 +192,13 @@ export class WebsiteAnalyticsService implements OnModuleInit, OnModuleDestroy {
     const failureReasons=await this.db.query(`SELECT provider,reason,count(*)::int AS attempts
       FROM registration_analytics_attempts WHERE outcome='failed' AND started_at >= ((now() AT TIME ZONE 'UTC')::date - ($1::int-1))::timestamp AT TIME ZONE 'UTC'
       GROUP BY provider,reason ORDER BY attempts DESC`,[days]);
+    const conversion=await this.db.query(workspaceConversionSql,[days]);
     return {
       registration: {traffic:registrationTraffic.rows[0],accountsByMethod:registrations.rows,
         countries:registrationCountries.rows,sources:registrationSources.rows,
         attemptsByProvider:attempts.rows,failureReasons:failureReasons.rows,
+        workspaceConversion:conversion.rows[0],
+        conversionNote:'New workspaces in the selected UTC date range; connection and paid conversion are independent milestones observed through today. Deleted history and refunded payments may affect counts. Only positive paid manual or live Stripe payments qualify; trial, sandbox and demo payments are excluded.',
         note:'Registration document requests only. Account counts are independent of visits; methods are inferred from social identities linked near account creation. No person-level visitor attribution. Attempts are server-observed submissions or GitHub OAuth starts; unresolved attempts older than 15 minutes are presumed abandoned. GitHub success means account authorization completed, not token exchange.'},
       days, since: new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0,10),
       generatedAt: new Date().toISOString(),
