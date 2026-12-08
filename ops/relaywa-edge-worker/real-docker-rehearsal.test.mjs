@@ -11,6 +11,7 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import {createHostLock} from './host-failover-lock.mjs';
 import {createDockerFence} from './docker-fence.mjs';
 import {createEncryptedAuthBackup,restoreEncryptedAuthBackup} from './encrypted-auth-backup.mjs';
+import {createDedicatedStoppedTarget} from './create-dedicated-stopped-target.mjs';
 import {moveColdAuthState} from './cold-auth-handoff.mjs';
 const run=promisify(execFile);
 const docker=async args=>(await run('docker',args,{timeout:90000,maxBuffer:1024*1024})).stdout.trim();
@@ -58,4 +59,24 @@ test('disposable real Docker cold handoff, encrypted restore, and pinned target 
   for(const name of names)await docker(['rm','-f',name]).catch(()=>{});
   key.fill(0);await rm(root,{recursive:true,force:true});
  }
+});
+
+test('dedicated target provisioning creates a stopped container with isolated mounts',{skip:!enabled,timeout:180000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'relaywa-docker-provision-'));
+ const instanceId=randomUUID(),name='relaywa-fenced-'+instanceId;
+ try{
+  const [workerSource,workerDependencies,controlDirectory,baileysRoot,chromiumRoot,legacyRoot]=['code','deps','control','baileys','chromium','legacy'].map(n=>join(root,n));
+  for(const dir of [workerSource,workerDependencies,controlDirectory,baileysRoot,chromiumRoot,legacyRoot])await mkdir(dir,{mode:0o700});
+  await writeFile(join(workerSource,'run-fenced-standby.js'),'// fixture only',{mode:0o600});
+  for(const n of ['callback.token','dispatch.token','provision.json'])await writeFile(join(controlDirectory,n),'synthetic-not-live',{mode:0o600});
+  const image=await docker(['image','inspect','alpine:3.22','--format','{{.Id}}']);
+  const lock=createHostLock(join(root,'provision.lock'));
+  const result=await lock.withHostLock(()=>createDedicatedStoppedTarget({
+   specInput:{name,image,instanceId,workerSource,workerDependencies,controlDirectory,baileysRoot,chromiumRoot,excludedRoots:[legacyRoot],dispatchPort:39445},
+   verifyHostLock:()=>lock.verify(),authorizeProvision:async()=>true,execute:docker
+  }));
+  assert.equal(result.verified,true);assert.equal(result.started,false);
+  assert.equal(await docker(['inspect','--format','{{.State.Status}}',result.containerId]),'created');
+  assert.equal(await docker(['inspect','--format','{{.HostConfig.RestartPolicy.Name}}',result.containerId]),'no');
+ }finally{await docker(['rm','-f',name]).catch(()=>{});await rm(root,{recursive:true,force:true})}
 });
