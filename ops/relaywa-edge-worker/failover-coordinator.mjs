@@ -75,8 +75,9 @@ export async function runFailoverCycle(driver){
    // Must be one database transaction: revoke old instance, validate entire
    // cohort, advance epochs and assign target instance. Never replay claims.
    const transfer=await driver.transferOwnership(incident,plan,moved);
-   check(transfer?.committed===true&&transfer.count===plan.sessions.length,'Ownership transfer unverified');
-   await advance('ownership_transferred',{count:transfer.count});
+   check(transfer?.committed===true&&transfer.phase==='ownership_transferred'&&transfer.count===plan.sessions.length,'Ownership transfer unverified');
+   // Transfer must persist this phase in the SAME database transaction.
+   phase='ownership_transferred';
    await fence();
    await driver.startTarget(incident,plan,moved);
    await advance('target_started',{});
