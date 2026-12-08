@@ -55,6 +55,7 @@ export class MessagesService {
     const session = await this.getSession(organizationId, sessionId);
     const dispatch = resolveDispatch(session.status, input);
     const retryExpiry = resolveTextRetryExpiry(input.retryExpiresAt);
+    if(retryExpiry && !input.clientMessageId?.trim())throw new BadRequestException('clientMessageId is required for automatic retries.');
     const recipient = normalizeWhatsAppRecipient(input.to);
 
     const existing = await this.findIdempotent(
