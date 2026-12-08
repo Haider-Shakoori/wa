@@ -67,7 +67,7 @@ export async function authTreeDigest(root,{maxEntries=100000,maxBytes=2*1024**3}
  ensure(files>0,'Auth tree has no files');
  return {sha256:manifest.digest('hex'),files,entries:count,bytes};
 }
-export async function moveColdAuthState({handoffId,sessionId,sourceWorker,targetWorker,sourceEpoch,engine,sourceRoot,targetRoot,verifyFence}){
+async function prepareHandoff({handoffId,sessionId,sourceWorker,targetWorker,sourceEpoch,engine,sourceRoot,targetRoot,verifyFence}){
  ensure(uuid(handoffId)&&uuid(sessionId)&&worker(sourceWorker)&&worker(targetWorker)&&sourceWorker!==targetWorker&&epoch(sourceEpoch),'Invalid handover identity');
  ensure(engine==='baileys'||engine==='chromium','Unsupported auth engine');
  ensure(typeof verifyFence==='function','Trusted host fence verifier required');
@@ -84,12 +84,19 @@ export async function moveColdAuthState({handoffId,sessionId,sourceWorker,target
  ensure(source.dev===target.dev,'Cold move requires one filesystem');
  const name=engine==='baileys'?sessionId:'session-'+sessionId;
  const from=join(source.path,name),reservation=join(target.path,handoffId),to=join(reservation,name);
+ return {binding,fence,source,target,reservation,from,to};
+}
+export async function moveColdAuthState(input){
+ const {binding,fence,source,target,reservation,from,to}=await prepareHandoff(input);
  const before=await authTreeDigest(from);
  await fence();
  // A fresh per-handoff auth root guarantees an absent destination. Never
  // merge profiles or replace an existing target directory.
  await mkdir(reservation,{mode:0o700});
- await syncDir(target.path);
+ const journal={version:1,binding,sourceRoot:source.path,targetRoot:target.path,manifest:before};
+ const fd=await open(join(reservation,'handoff-integrity.json'),'wx',0o600);
+ try{await fd.writeFile(JSON.stringify(journal));await fd.sync()}finally{await fd.close()}
+ await syncDir(reservation);await syncDir(target.path);
  await fence();
  await rename(from,to); // one atomic rename, no live copy or duplicate tree
  // If anything fails after rename, leave the reservation in place for
@@ -98,5 +105,33 @@ export async function moveColdAuthState({handoffId,sessionId,sourceWorker,target
  const after=await authTreeDigest(to);
  ensure(JSON.stringify(before)===JSON.stringify(after),'Moved auth integrity check failed; supervised recovery required');
  await fence();
- return Object.freeze({...binding,authRoot:reservation,authReference:'cold-move:'+handoffId+':'+after.sha256,manifest:after});
+ return Object.freeze({...binding,authRoot:reservation,authReference:'cold-move:'+binding.handoffId+':'+after.sha256,manifest:after});
+}
+
+// Recovery inspection is read-only and also requires physical fencing.
+// Never infer that a directory's existence authorizes starting a runtime.
+async function exists(path){
+ try{return await lstat(path,{bigint:true})}catch(e){if(e.code==='ENOENT')return null;throw e}
+}
+export async function inspectColdAuthHandoff(input){
+ const {binding,fence,source,target,reservation,from,to}=await prepareHandoff(input);
+ const reserved=await exists(reservation),src=await exists(from),dst=await exists(to);
+ if(!reserved)return {state:src?'not-prepared':'missing'};
+ ensure(reserved.isDirectory()&&(reserved.mode&0o077n)===0n&&await realpath(reservation)===reservation,'Unsafe handoff reservation');
+ if(src&&dst)return {state:'conflict'};
+ if(!src&&!dst)return {state:'missing'};
+ let fd;
+ try{fd=await open(join(reservation,'handoff-integrity.json'),constants.O_RDONLY|constants.O_NOFOLLOW)}
+ catch(e){if(e.code==='ENOENT')return {state:'unverified-reservation'};throw e}
+ let journal;
+ try{
+  const st=await fd.stat({bigint:true});
+  ensure(st.isFile()&&st.nlink===1n&&st.size<=4096n&&(st.mode&0o077n)===0n,'Unsafe integrity journal');
+  journal=JSON.parse(await fd.readFile('utf8'));
+ }finally{await fd.close()}
+ ensure(journal.version===1&&JSON.stringify(journal.binding)===JSON.stringify(binding)&&journal.sourceRoot===source.path&&journal.targetRoot===target.path,'Handoff journal binding mismatch');
+ const actual=await authTreeDigest(src?from:to);
+ await fence();
+ if(JSON.stringify(actual)!==JSON.stringify(journal.manifest))return {state:'integrity-mismatch'};
+ return {state:src?'prepared-not-moved':'moved-verified',manifest:actual,authReference:'cold-move:'+binding.handoffId+':'+actual.sha256};
 }
