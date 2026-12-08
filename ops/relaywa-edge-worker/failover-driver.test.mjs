@@ -32,11 +32,12 @@ async function fixture(fn){
   const rows=new Map([source,target].map(x=>[x.id,[x.id,'/'+x.name,{Status:'exited',Running:false,Restarting:false,Pid:0},{Name:'unless-stopped'},false,{}]]));
   const now=1800000000000,backupKey=randomBytes(32);
   const snapshot={enabled:true,gates:Object.fromEntries(gates.map(k=>[k,true])),apiHealthy:true,databaseHealthy:true,hostHealthy:true,observedAt:now,primaryHeartbeatAt:now-121000,standbyHeartbeatAt:now-1000,standbyMode:'heartbeat-only',primaryProcessState:'stopped',primaryStopConfirmed:true,completeSourceInventory:true,targetOwnedSessions:0,sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[{sessionId,organizationId:org,workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}]};
-  const state={phase:null,incident:null,moves:[],starts:0,transfers:0,prepared:null,manual:false};
+  const state={phase:null,incident:null,moves:[],backups:[],starts:0,transfers:0,prepared:null,manual:false};
   const db={transaction:async fn=>fn({fixture:true})};
   const journal={
    async beginFailoverIncident(){state.incident=randomUUID();state.phase='planned';return state.incident},
    async recordFailoverPhase(c,id,prev,next){assert.equal(id,state.incident);assert.equal(prev,state.phase);state.phase=next},
+   async recordFailoverBackup(c,id,record){assert.equal(state.phase,'fenced');state.backups.push(record)},
    async recordFailoverAuthMove(c,id,s,ref){state.moves.push({sessionId:s,reference:ref})},
    async finishFailoverIncident(){assert.equal(state.phase,'verified');state.completed=true},
    async requireFailoverManualRecovery(){state.manual=true}
@@ -51,7 +52,7 @@ async function fixture(fn){
    async prepareTarget(id,plan,manifest){state.prepared=manifest;return {verified:true}},
    async verifyTarget(){return {sourceStillFenced:true,routingVerified:true,recoveredSessions:1}}
   };
-  const args={hostKey:'fixture-host',lockPath:join(root,'host.lock'),inventory:{source,target,sourceRoots:{baileys:sourceRoot},targetRoots:{baileys:targetRoot},backupRoot},db,journal,transfer,host,backupKey,now:()=>now,
+  const args={hostKey:'fixture-host',lockPath:join(root,'host.lock'),inventory:{source,target,sourceRoots:{baileys:sourceRoot},targetRoots:{baileys:targetRoot},backupRoot},db,journal,transfer,host,backupKey,backupKeyReference:'fixture-key',now:()=>now,
    executeDocker:async args=>{
     const row=rows.get(args.at(-1));assert.ok(row);
     if(args[0]==='inspect')return JSON.stringify(row);
@@ -63,7 +64,7 @@ async function fixture(fn){
 }
 test('composed coordinator fences, encrypts, moves, prepares manifest, transfers and starts in order',()=>fixture(async({args,state,sourceProfile,backupRoot,backupKey,sessionId})=>{
  const result=await createFailoverDriver(args).run();
- assert.equal(result.action,'promoted');assert.equal(state.transfers,1);assert.equal(state.starts,1);assert.equal(state.completed,true);
+ assert.equal(result.action,'promoted');assert.equal(state.transfers,1);assert.equal(state.starts,1);assert.equal(state.backups.length,1);assert.equal(state.backups[0].keyReference,'fixture-key');assert.equal(state.completed,true);
  assert.equal(state.prepared[0].ownership_epoch,'2');assert.equal(state.prepared[0].ownership_instance_id,(await args.host.observe()).targetInstance);
  await assert.rejects(()=>lstat(sourceProfile),{code:'ENOENT'});
  assert.equal(await readFile(join(state.prepared[0].authRoot,sessionId,'synthetic.json'),'utf8'),'synthetic-auth-only');
