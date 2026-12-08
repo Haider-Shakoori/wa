@@ -104,5 +104,29 @@ jobs:
             }
             return result;
           });
+          await report('LIVE_DASHBOARD_ASSET',async()=>{
+            const r=await fetch(root+a+'/workers/scripts/relaywa-web',{headers:{authorization:'Bearer '+token}});
+            const form=await r.formData();
+            const val=form.get('recovery-assets.mjs');
+            const s=typeof val==='string'?val:await val.text();
+            const assets=JSON.parse(s.slice('export default '.length).trim().replace(/;$/,''));
+            const results=[];
+            for(const [name,code] of Object.entries(assets)){
+              if(typeof code!=='string'||!name.endsWith('.js')||!code.includes('website-traffic'))continue;
+              const snippets=[];
+              for(const needle of ['Visitors, countries and crawlers','Website visitor analytics','website-traffic?days=','website-traffic-stats','Website Traffic','website-traffic-panel']){
+                const at=code.indexOf(needle);
+                if(at>=0)snippets.push({needle,code:code.slice(Math.max(0,at-350),at+450)});
+              }
+              results.push({name,size:code.length,snippets});
+            }
+            const idx=form.get('index.js'),src=typeof idx==='string'?idx:await idx.text();
+            const snippets=[];
+            for(const needle of ['path.startsWith(\'/api/','/api/platform/website-traffic','recoveryAssets[path]']){
+              const at=src.indexOf(needle);
+              if(at>=0)snippets.push({needle,code:src.slice(Math.max(0,at-150),at+600)});
+            }
+            return {results,snippets};
+          });
           console.log('AUDIT COMPLETE');
           NODE
