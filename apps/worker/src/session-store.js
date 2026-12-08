@@ -704,7 +704,7 @@ export class SessionStore {
     const result=await this.pool.query(`UPDATE whatsapp_messages m
       SET status='claimed',worker_id=$1,claimed_at=now(),attempts=attempts+1,retry_pending=false,updated_at=now()
       FROM whatsapp_sessions s, organizations o, organization_subscriptions sub
-      WHERE m.id=$2 AND m.session_id=s.id
+      WHERE m.id=$2 AND m.session_id=s.id AND s.organization_id=m.organization_id
       AND o.id=m.organization_id AND o.suspended_at IS NULL
       AND sub.organization_id=m.organization_id
       AND sub.status IN ('trialing','active')
@@ -712,6 +712,7 @@ export class SessionStore {
       AND sub.current_period_end>now()
       AND (sub.status<>'trialing' OR sub.trial_ends_at IS NULL OR sub.trial_ends_at>now())
       AND m.direction='outbound' AND m.status='queued' AND m.retry_pending=$4
+      AND (m.retry_expires_at IS NULL OR m.retry_expires_at>now())
       AND (NOT $4::boolean OR (m.message_type='text' AND m.provider_message_id IS NULL AND m.sent_at IS NULL
         AND m.next_attempt_at<=now() AND m.retry_expires_at>now() AND m.attempts<m.max_attempts))
       AND s.deleted_at IS NULL AND s.status='connected'
@@ -740,7 +741,11 @@ export class SessionStore {
         AND m.provider_message_id IS NULL AND m.sent_at IS NULL AND m.attempts<m.max_attempts
         AND s.worker_id=$1 AND s.status='connected' AND s.deleted_at IS NULL
         AND s.worker_lease_expires_at>now()
-      ORDER BY m.next_attempt_at LIMIT 20`,[this.workerId]);
+        AND EXISTS (SELECT 1 FROM organizations o JOIN organization_subscriptions sub ON sub.organization_id=o.id
+          WHERE o.id=m.organization_id AND o.suspended_at IS NULL AND sub.status IN ('trialing','active')
+          AND (sub.provider IS DISTINCT FROM 'stripe' OR sub.stripe_livemode=$2)
+          AND sub.current_period_end>now() AND (sub.status<>'trialing' OR sub.trial_ends_at IS NULL OR sub.trial_ends_at>now()))
+      ORDER BY m.next_attempt_at LIMIT 20`,[this.workerId,process.env.STRIPE_MODE === 'live']);
     return result.rows;
   }
 
@@ -748,10 +753,9 @@ export class SessionStore {
     await this.pool.query(`UPDATE whatsapp_messages m
       SET status='failed',retry_pending=false,failed_at=now(),updated_at=now(),
           last_error='Safe retry deadline expired before dispatch'
-      FROM whatsapp_sessions s WHERE m.session_id=s.id AND m.organization_id=s.organization_id
-        AND s.worker_id=$1 AND m.direction='outbound' AND m.status='queued'
+      WHERE m.direction='outbound' AND m.status='queued'
         AND m.retry_pending=true AND m.retry_expires_at<=now()
-        AND m.provider_message_id IS NULL AND m.sent_at IS NULL`,[this.workerId]);
+        AND m.provider_message_id IS NULL AND m.sent_at IS NULL`);
   }
 
   async saveInboundMessage(sessionId, message) {
