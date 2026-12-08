@@ -82,7 +82,7 @@ export function QuickSend({
         const response=await fetch(API_BASE+'/whatsapp-sessions/'+sessionId+'/messages/file',{method:'POST',headers:{authorization:'Bearer '+token},body:form});
         result=await response.json();if(!response.ok)throw new Error(result.message||'Unable to send file');
       }
-      setStatus('Sent successfully - '+result.id);
+      setStatus(result.retry_pending===true?'Retry scheduled - '+result.id:result.status==='sent'?'Sent successfully - '+result.id:'Message '+(result.status||'accepted')+' - '+result.id);
       await onSent?.();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Unable to send test message');
@@ -134,6 +134,8 @@ export function MessageHistory({
   useEffect(()=>{
     if (!token || !sessionId) return;
     void load();
+    const timer=window.setInterval(()=>void load(),5000);
+    return ()=>window.clearInterval(timer);
   },[token,sessionId]);
 
   async function load() {
@@ -162,7 +164,7 @@ export function MessageHistory({
       {messages.slice(0,12).map((message)=><div className="message-feed-row" key={message.id}>
         <span className={'message-direction ' + (message.direction==='inbound'?'inbound':'outbound')}>{message.direction==='inbound'?'IN':'OUT'}</span>
         <div><strong>{message.recipient_phone || message.sender_phone || 'WhatsApp'}</strong><small>{message.text_body || message.message_type || 'Message'}</small></div>
-        <div className="message-feed-meta"><span className={'state state-' + message.status}><span className="state-dot"/>{message.status}</span><small>{new Date(message.created_at).toLocaleString()}</small></div>
+        <div className="message-feed-meta"><span className={'state state-' + message.status}><span className="state-dot"/>{message.retry_pending===true&&message.status==='queued'?'Retrying':message.status}</span><small>{new Date(message.created_at).toLocaleString()}</small>{message.retry_pending===true&&message.status==='queued'&&<small>Attempt {Number(message.attempts)+1} of {message.max_attempts} · Next {new Date(message.next_attempt_at).toLocaleTimeString()}</small>}</div>
       </div>)}
       {!messages.length && <div className="empty">No message activity for this session yet.</div>}
     </div>
