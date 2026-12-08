@@ -86,7 +86,7 @@ export async function completeOwnedMessage(c:PoolClient,g:WorkClaim,result:{kind
 // the original attempt and deadline; never requeue a claimed historical row.
 export async function retryOwnedMessage(c:PoolClient,g:WorkClaim){
  const attempt=Number(g.attempt);
- if(!Number.isInteger(attempt)||attempt<1||attempt>3||!await lockRuntimeOwnership(c,g))return {ownershipAccepted:false,scheduled:false};
+ if(!decimal(g.attempt)||!Number.isInteger(attempt)||attempt<1||attempt>3||!await lockRuntimeOwnership(c,g))return {ownershipAccepted:false,scheduled:false};
  const r=await c.query(`SELECT status,retry_pending FROM whatsapp_messages
  WHERE id::text=$1 AND session_id::text=$2 AND organization_id::text=$3
  AND worker_id=$4 AND claim_ownership_epoch=$5::bigint AND attempts=$6::bigint FOR UPDATE`,
