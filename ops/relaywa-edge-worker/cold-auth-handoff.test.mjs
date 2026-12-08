@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm,lstat,symlink,link,readdir} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,lstat,symlink,link,readdir,chmod} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
-import {authTreeDigest,moveColdAuthState} from './cold-auth-handoff.mjs';
+import {authTreeDigest,moveColdAuthState,inspectColdAuthHandoff} from './cold-auth-handoff.mjs';
 
 async function fixture(fn,engine='baileys'){
  const root=await mkdtemp(join(tmpdir(),'relaywa-auth-handoff-test-'));
@@ -22,8 +22,10 @@ async function fixture(fn,engine='baileys'){
  }finally{await rm(root,{recursive:true,force:true})}
 }
 for(const engine of ['baileys','chromium'])test('atomic cold move preserves '+engine+' synthetic profile',()=>fixture(async({input,from,to})=>{
+ assert.deepEqual(await inspectColdAuthHandoff(input),{state:'not-prepared'});
  const before=await authTreeDigest(from);
  const result=await moveColdAuthState(input);
+ assert.equal((await inspectColdAuthHandoff(input)).state,'moved-verified');
  assert.deepEqual(result.manifest,before);
  assert.deepEqual(await authTreeDigest(to),before);
  assert.equal(await readFile(join(to,'fake-credentials.json'),'utf8'),'synthetic auth fixture');
@@ -45,6 +47,9 @@ test('reject traversal, nested or shared roots, pre-existing reservation and non
  await assert.rejects(()=>moveColdAuthState({...input,targetRoot:input.sourceRoot}),/separate/);
  const nested=join(input.sourceRoot,'nested-root');await mkdir(nested,{mode:0o700});
  await assert.rejects(()=>moveColdAuthState({...input,targetRoot:nested}),/separate/);
+ await chmod(input.targetRoot,0o755);
+ await assert.rejects(()=>moveColdAuthState(input),/private/);
+ await chmod(input.targetRoot,0o700);
  const occupied=join(input.targetRoot,input.handoffId);await mkdir(occupied,{mode:0o700});
  await assert.rejects(()=>moveColdAuthState(input),{code:'EEXIST'});
  assert.equal((await lstat(from)).isDirectory(),true);
@@ -71,5 +76,22 @@ test('fence loss before move preserves source; loss after move requires supervis
  await assert.rejects(()=>moveColdAuthState(last),/Physical fence/);
  await assert.rejects(()=>lstat(from),{code:'ENOENT'});
  assert.equal((await lstat(to)).isDirectory(),true);
+ assert.equal((await inspectColdAuthHandoff(input)).state,'moved-verified');
  await assert.rejects(()=>moveColdAuthState(input)); // no automatic reverse or overwrite
+}));
+
+test('durable journal permits read-only inspection of interrupted pre-move preparation',()=>fixture(async({input,from,validProof})=>{
+ let checks=0;
+ await assert.rejects(()=>moveColdAuthState({...input,verifyFence:async b=>({...validProof(b),sourceStopped:++checks<3})}),/Physical fence/);
+ assert.equal((await lstat(from)).isDirectory(),true);
+ assert.equal((await inspectColdAuthHandoff(input)).state,'prepared-not-moved');
+}));
+test('recovery detects tampered data and conflicting trees without changing either',()=>fixture(async({input,from,to})=>{
+ await moveColdAuthState(input);
+ await writeFile(join(to,'fake-credentials.json'),'changed fixture');
+ assert.deepEqual(await inspectColdAuthHandoff(input),{state:'integrity-mismatch'});
+ await mkdir(from,{mode:0o700});
+ assert.deepEqual(await inspectColdAuthHandoff(input),{state:'conflict'});
+ assert.equal(await readFile(join(to,'fake-credentials.json'),'utf8'),'changed fixture');
+ assert.equal((await lstat(from)).isDirectory(),true);
 }));
