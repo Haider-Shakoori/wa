@@ -14,6 +14,10 @@ type MonitoringOverview = {
     reconnecting_sessions:number; lease_expires_at:string|null; leaseActive:boolean;
     last_seen_at:string|null; health_state:'online'|'offline'|'unknown'; stale_session_leases:number }>;
 };
+type ReliabilityReport = {
+  days:number; generatedAt:string; metrics:Record<string,number>; note:string;
+};
+
 type MonitoringAlert = {
   id:string; event_type:string; severity:'info'|'warning'|'critical';
   subject:string; summary:string; status:string; created_at:string;
@@ -23,6 +27,9 @@ type MonitoringAlert = {
 
 export function PlatformMonitoring({token,role}:{token:string;role:string}) {
   const [overview,setOverview]=useState<MonitoringOverview|null>(null);
+  const [reliability,setReliability]=useState<ReliabilityReport|null>(null);
+  const [reliabilityDays,setReliabilityDays]=useState('7');
+  const [reliabilityError,setReliabilityError]=useState('');
   const [alerts,setAlerts]=useState<MonitoringAlert[]>([]);
   const [severity,setSeverity]=useState('');
   const [ackFilter,setAckFilter]=useState('open');
@@ -51,6 +58,22 @@ export function PlatformMonitoring({token,role}:{token:string;role:string}) {
     const timer=window.setInterval(()=>void reload(),60_000);
     return ()=>window.clearInterval(timer);
   },[reload]);
+
+  useEffect(()=>{
+    setReliability(null);setReliabilityError('');
+    if(!token||!canAcknowledge)return;
+    let cancelled=false;let timer:number|undefined;
+    async function refresh(){
+      try{
+        const report=await api<ReliabilityReport>('/platform/monitoring/outbound-reliability?days='+reliabilityDays,token);
+        if(!cancelled){setReliability(report);setReliabilityError('');}
+      }catch(err){
+        if(!cancelled){setReliability(null);setReliabilityError(err instanceof Error?err.message:'Retry report unavailable');}
+      }finally{if(!cancelled)timer=window.setTimeout(()=>void refresh(),60_000);}
+    }
+    void refresh();
+    return ()=>{cancelled=true;if(timer!==undefined)window.clearTimeout(timer);};
+  },[token,canAcknowledge,reliabilityDays]);
 
   async function setAcknowledged(alert:MonitoringAlert,acknowledged:boolean){
     if(!canAcknowledge||busy)return;
@@ -103,6 +126,22 @@ export function PlatformMonitoring({token,role}:{token:string;role:string}) {
       <div className="panel"><span>Failed webhooks · 24h</span><strong>{value(overview?.webhooks24h.failed)}</strong><small>{value(overview?.webhooks24h.queued)} queued · {value(overview?.webhooks24h.delivered)} delivered</small></div>
       <div className="panel"><span>Unacknowledged alerts</span><strong>{value(overview?.alerts30d.unacknowledged)}</strong><small>{value(overview?.alerts30d.critical)} critical · last 30 days</small></div>
     </div>
+    {canAcknowledge&&<div className="panel" aria-label="Outbound message reliability">
+      <div className="platform-monitoring-alerts-head"><div><h3>Outbound message reliability</h3><p className="muted">Automatic retries and uncertain send outcomes.</p></div>
+        <label>Created within<select value={reliabilityDays} onChange={e=>setReliabilityDays(e.target.value)}><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label>
+      </div>
+      {reliabilityError?<p className="muted" role="alert">{reliabilityError}</p>:!reliability?<p className="muted">Loading retry metrics…</p>:<>
+        <div className="platform-monitoring-cards">
+          {[
+            ['Outbound messages','outbound'],['Opted in','opted_in'],['Retried messages','retried'],['Sent after retry','retried_sent'],
+            ['Opt-in failures','opted_in_failed'],['Attempt limit failures','attempt_limit_failed'],['Expired in queue','expired_in_queue'],['Expired before send','expired_before_send'],
+            ['Pending retries · now','pending_retries'],['Overdue retries · now','overdue_retries'],['Stale claims · now','stale_claimed'],['Claims without timestamp · now','claimed_without_timestamp'],
+            ['Matching send evidence','evidence_candidate'],['Conflicting evidence','conflicting_evidence'],['No matching send evidence','no_matching_send_evidence'],
+          ].map(([label,key])=><div className="panel" key={key}><span>{label}</span><strong>{value(reliability.metrics[key])}</strong></div>)}
+        </div>
+        <p className="muted">{reliability.note}</p><small>Last checked {new Date(reliability.generatedAt).toLocaleTimeString()}</small>
+      </>}
+    </div>}
     <div className="panel">
       <h3>Worker process health</h3>
       <p className="muted">Process health uses an independent heartbeat (every 15 seconds); session leases show separate WhatsApp ownership. An online process is not proof of successful message delivery.</p>
