@@ -48,6 +48,22 @@ export function createDockerFence({source,target,verifyHostLock,verifySupervisor
    if(b.restart!=='no')await execute(['update','--restart=no',dst.id]);
    return verifyFence(incident,plan);
   },
-  verifyFence
+  verifyFence,
+  // Launch only the pinned, pre-provisioned replacement, after the caller
+  // has committed transfer and granted the recovery lease. The host lock
+  // and independent supervisor fences remain in force. No fallback start.
+  async startFencedTarget(incident,plan){
+   await verifyFence(incident,plan);
+   await execute(['start',dst.id]);
+   const a=await inspect(src),b=await inspect(dst);
+   await guard(incident,plan);
+   check(stopped(a)&&a.restart==='no'&&b.restart==='no'&&b.state.Status==='running'&&b.state.Running===true&&b.state.Restarting===false&&Number.isInteger(b.state.Pid)&&b.state.Pid>0,'Target start or source fence not verified');
+   return {started:true};
+  },
+  async verifySourceStillFenced(incident,plan){
+   await guard(incident,plan);
+   const a=await inspect(src);
+   return stopped(a)&&a.restart==='no';
+  }
  });
 }
