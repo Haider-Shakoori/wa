@@ -31,16 +31,19 @@ export function patchBridge(s){
  @Post('messages/sent')`);
  s=replace(s,"sent_at=now(),last_error=NULL,bull_job_id=NULL,updated_at=now()","sent_at=now(),last_error=NULL,bull_job_id=NULL,retry_pending=false,updated_at=now()");
  s=replace(s,"failed_at=now(),bull_job_id=NULL,updated_at=now() WHERE id=$1 AND worker_id=$2 AND status='claimed'","failed_at=now(),bull_job_id=NULL,retry_pending=false,updated_at=now() WHERE id=$1 AND worker_id=$2 AND status='claimed' AND provider_message_id IS NULL AND sent_at IS NULL");
+ s=replace(s,"[id,worker,error]);return {ok:true,updated:r.rowCount===1};","[id,worker,error,b.attempt==null?null:Number(b.attempt)]);return {ok:true,updated:r.rowCount===1};");
+ s=replace(s,"AND provider_message_id IS NULL AND sent_at IS NULL RETURNING id`,[id,worker,error,","AND provider_message_id IS NULL AND sent_at IS NULL AND ($4::bigint IS NULL OR attempts=$4::bigint) RETURNING id`,[id,worker,error,");
  return s;
 }
 export function patchRemoteStore(s){
  s=replace(s,"const result = await this.call('/messages/poll', {\n      stripeLivemode:","const result = await this.call('/messages/poll', {\n      safeTextRetries: process.env.SAFE_OUTBOUND_RETRIES_ENABLED==='true',\n      stripeLivemode:");
- return replace(s,"  async markMessageFailed(messageId, error) {",`  async scheduleSafeTextRetry(message, _due) {
+ s=replace(s,"  async markMessageFailed(messageId, error) {",`  async scheduleSafeTextRetry(message, _due) {
     const result=await this.call('/messages/retry-before-send',{messageId:message.id,attempt:Number(message.attempts)});
     return result.scheduled===true;
   }
 
-  async markMessageFailed(messageId, error) {`);
+  async markMessageFailed(messageId, error, attempt) {`);
+ return replace(s,"messageId,\n      error: String(error?.message ?? error).slice(0, 2000),","messageId,\n      ...(Number.isSafeInteger(attempt)&&attempt>0?{attempt}:{}),\n      error: String(error?.message ?? error).slice(0, 2000),");
 }
 export function patchPoll(s){
  s=replace(s,"import { hasActiveSessions, boundedInterval } from './adaptive-poll.js';","import { hasActiveSessions, boundedInterval } from './adaptive-poll.js';\nimport { handleSafeFailure, assertRetryDeadline } from './bridge-retry-runtime.js';");
