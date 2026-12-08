@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PreSendUnavailableError,safeTextRetryAt} from '../src/outbound-retry-policy.js';
+const now=Date.parse('2026-12-08T10:00:00Z');
+const row={message_type:'text',status:'claimed',attempts:1,max_attempts:4,retry_expires_at:new Date(now+120000).toISOString(),provider_message_id:null,sent_at:null};
+const pre=new PreSendUnavailableError();
+test('bounded increasing retry delays',()=>{for(const [attempt,delay] of [[1,15000],[2,30000],[3,60000]])assert.equal(safeTextRetryAt({...row,attempts:attempt},pre,now).getTime(),now+delay);assert.equal(safeTextRetryAt({...row,attempts:4},pre,now),null)});
+test('no blind retry for Connection Closed or transport ambiguity',()=>{for(const e of [new Error('Connection Closed'),new Error('timeout'),{name:'PreSendUnavailableError'},new Error('Session socket is not active')])assert.equal(safeTextRetryAt(row,e,now),null)});
+test('expiry protects time-sensitive messages and unclassified text',()=>{for(const expires of [null,'invalid',new Date(now+15000).toISOString(),new Date(now-1).toISOString()])assert.equal(safeTextRetryAt({...row,retry_expires_at:expires},pre,now),null)});
+test('never requeue sent, unclaimed, media or excessive attempts',()=>{for(const changed of [{provider_message_id:'id'},{sent_at:new Date(now)},{status:'sent'},{status:'queued'},{message_type:'image'},{attempts:0},{max_attempts:5},{max_attempts:1}])assert.equal(safeTextRetryAt({...row,...changed},pre,now),null)});
+test('D1 snapshot numeric fields accepted',()=>assert.equal(safeTextRetryAt({...row,attempts:'2',max_attempts:'4'},pre,now).getTime(),now+30000));

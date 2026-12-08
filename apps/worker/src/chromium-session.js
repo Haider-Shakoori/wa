@@ -1,3 +1,4 @@
+import { PreSendUnavailableError } from './outbound-retry-policy.js';
 import { resolve, relative, isAbsolute } from 'node:path';
 import WhatsAppWeb from 'whatsapp-web.js';
 import pino from 'pino';
@@ -211,7 +212,7 @@ export class ChromiumSessionManager {
 
   clientFor(sessionId) {
     const client = this.clients.get(sessionId);
-    if (!client) throw new Error('Chromium session is not active');
+    if (!client) throw new PreSendUnavailableError();
     return client;
   }
 
