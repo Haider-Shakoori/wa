@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import pg from 'pg';
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 const src=await readFile(new URL('../src/worker-ownership/runtime-fence.ts',import.meta.url),'utf8');
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -15,6 +17,10 @@ const {handleFencedCallback}=await import(routerUrl);
 const identitySource=await readFile(new URL('../src/worker-ownership/runtime-instance-callback.ts',import.meta.url),'utf8');
 const identityJs=ts.transpileModule(identitySource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace("'./fenced-callback'",JSON.stringify(routerUrl));
 const {handleInstanceCallback}=await import('data:text/javascript;base64,'+Buffer.from(identityJs).toString('base64'));
+const require=createRequire(import.meta.url);
+const gateSource=await readFile(new URL('../src/worker-ownership/legacy-ownership-gate.ts',import.meta.url),'utf8');
+const gateJs=ts.transpileModule(gateSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace("'@nestjs/common'",JSON.stringify(pathToFileURL(require.resolve('@nestjs/common')).href));
+const gate=await import('data:text/javascript;base64,'+Buffer.from(gateJs).toString('base64'));
 test('callback router denies untrusted worker identifiers and unsupported paths before SQL',async()=>{
  const unexpected=()=>{throw Error('unexpected transaction')};
  const body={workerId:'primary',sessionId:'s',organizationId:'o',ownershipEpoch:'1'};
@@ -67,6 +73,17 @@ test('runtime fences reject old owner, stale generation, wrong attempt and histo
  await c.query("UPDATE relaywa_runtime_instances SET revoked_at=now() WHERE id=$1",[instanceB]);
  assert.deepEqual(await request(tokenB),{ownershipAccepted:false});
  assert.equal(delegated,3);
+ const db={transaction:fn=>fn(c)};
+ let legacyCalls=0;
+ const legacy=async scoped=>{assert.equal(gate.isTransactionScoped(scoped),true);await scoped.query('SELECT 1');legacyCalls++;return true};
+ await assert.rejects(()=>gate.withLegacyOwnership(db,'session','s','primary',legacy),/Legacy session ownership rejected/);
+ await assert.rejects(()=>gate.withLegacyOwnership(db,'message','m','primary',legacy),/Legacy session ownership rejected/);
+ // Test a separate legacy-only fixture; never downgrade a real fenced session.
+ await c.query("INSERT INTO whatsapp_sessions(id,organization_id,worker_id,ownership_epoch,worker_lease_expires_at) VALUES ('legacy','o','primary',0,now()-interval '1 minute')");
+ assert.equal(await gate.withLegacyOwnership(db,'session','legacy','primary',legacy),true);
+ await assert.rejects(()=>gate.withLegacyOwnership(db,'session','legacy','standby',legacy),/Legacy session ownership rejected/);
+ assert.equal(legacyCalls,1);
+ assert.equal(gate.isTransactionScoped(db),false);
  assert.equal(await f.renewOwnedSession(c,g,45000),true);
  assert.equal(await f.lockRuntimeOwnership(c,{...g,organizationId:'other'}),false);
  assert.equal(await f.lockRuntimeOwnership(c,{...g,workerId:'standby'}),false);
