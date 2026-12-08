@@ -6,6 +6,7 @@ import { DatabaseService } from '../database/database.service';
 import { WorkerSessionController } from './worker-session.controller';
 import { WorkerDirectoryController } from './worker-directory.controller';
 import { WorkerMessagesController } from './worker-messages.controller';
+import { transactionScopedDatabase } from '../worker-ownership/legacy-ownership-gate';
 import { handleInstanceCallback } from '../worker-ownership/runtime-instance-callback';
 
 type Input=Record<string,unknown>;
@@ -26,10 +27,7 @@ export class FencedWorkerCallbackController {
   // transaction uses the same connection with the ownership row locked.
   // The legacy controller's authentication is invoked only AFTER the new
   // instance token and session binding have been independently verified.
-  const scoped={
-   query:(sql:string,params:unknown[]=[])=>client.query(sql,params),
-   transaction:<T>(fn:(c:PoolClient)=>Promise<T>)=>fn(client)
-  } as unknown as DatabaseService;
+  const scoped=transactionScopedDatabase(client);
   const legacySecret=process.env.WORKER_DISPATCH_SECRET;
   if(!legacySecret)throw new ForbiddenException();
   const internal='Bearer '+legacySecret;
