@@ -1,0 +1,47 @@
+import type { PoolClient } from 'pg';
+import { lockRuntimeOwnership, lockOwnedClaim, renewOwnedSession, completeOwnedMessage, completeOwnedCommand } from './runtime-fence';
+import type { OwnershipGrant } from './runtime-fence';
+
+type Body=Record<string,unknown>;
+// This principal must come from future verified runtime-instance authentication,
+// never from request JSON or a shared worker secret alone.
+type Principal={workerId:string};
+type RunTransaction=<T>(fn:(client:PoolClient)=>Promise<T>)=>Promise<T>;
+const sessionPaths=new Set(['/engine','/sessions/status','/sessions/qr','/sessions/event','/sessions/profile','/sessions/profile-from-contact','/sessions/contact','/sessions/chat','/sessions/group','/sessions/inbound','/sessions/reconnect','/sessions/reconnect-attempts','/sessions/recovered','/sessions/recovery-failed']);
+const string=(v:unknown):string=>typeof v==='string'?v:'';
+const denied=()=>({ownershipAccepted:false} as const);
+
+// Staging adapter: not registered as an HTTP controller. All delegated
+// mutations must use the passed transaction client, not a second DB connection.
+export async function handleFencedCallback(
+ transaction:RunTransaction,principal:Principal,path:string,body:Body,
+ delegate:(client:PoolClient,path:string,body:Body)=>Promise<Record<string,unknown>>
+):Promise<Record<string,unknown>>{
+ if(!principal?.workerId||body.workerId!==principal.workerId)return denied();
+ const grant:OwnershipGrant={workerId:principal.workerId,sessionId:string(body.sessionId),organizationId:string(body.organizationId),epoch:string(body.ownershipEpoch)};
+ if(!sessionPaths.has(path)&&!['/sessions/assert-ownership','/sessions/heartbeat','/messages/assert-claim','/messages/sent','/messages/failed','/commands/complete','/commands/fail'].includes(path))return denied();
+ return transaction(async client=>{
+   if(path==='/sessions/heartbeat'){
+     return {ownershipAccepted:await renewOwnedSession(client,grant,Number(body.leaseMs))};
+   }
+   if(path==='/sessions/assert-ownership')return {ownershipAccepted:await lockRuntimeOwnership(client,grant)};
+   if(path.startsWith('/messages/')){
+     const work={...grant,id:string(body.messageId),attempt:string(body.attempt)};
+     if(!work.id)return denied();
+     if(path==='/messages/assert-claim')return {ownershipAccepted:await lockOwnedClaim(client,'message',work)};
+     const accepted=path==='/messages/sent'
+       ?await completeOwnedMessage(client,work,{kind:'sent',providerId:string(body.providerMessageId)})
+       :await completeOwnedMessage(client,work,{kind:'failed',error:string(body.error).slice(0,2000)});
+     return {ownershipAccepted:accepted,updated:accepted};
+   }
+   if(path.startsWith('/commands/')){
+     const work={...grant,id:string(body.commandId),attempt:string(body.attempt)};
+     if(!work.id)return denied();
+     const accepted=await completeOwnedCommand(client,work,path==='/commands/fail'?string(body.error).slice(0,2000):undefined);
+     return {ownershipAccepted:accepted,updated:accepted};
+   }
+   if(!await lockRuntimeOwnership(client,grant))return denied();
+   const result=await delegate(client,path,{...body,workerId:grant.workerId,sessionId:grant.sessionId,organizationId:grant.organizationId,ownershipEpoch:grant.epoch});
+   return {...result,ownershipAccepted:true};
+ });
+}
