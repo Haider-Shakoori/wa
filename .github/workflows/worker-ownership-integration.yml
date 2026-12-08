@@ -48,3 +48,6 @@ jobs:
 
       - name: Validate private target provisioning with synthetic auth roots
         run: node --test ops/relaywa-edge-worker/provision-fenced-target.test.mjs
+
+      - name: Validate stopped replacement container specification
+        run: node --test ops/relaywa-edge-worker/stopped-runtime-spec.test.mjs
