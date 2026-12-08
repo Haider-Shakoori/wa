@@ -54,3 +54,21 @@ jobs:
 
       - name: Verify dynamically provisioned private API dispatch routes
         run: node --test apps/api/test/fenced-dispatch-routing.test.mjs
+
+      - name: Validate read-only host observation
+        run: node --test ops/relaywa-edge-worker/host-observation.test.mjs
+
+  docker-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: docker pull alpine:3.22
+      - name: Rehearse real Docker fencing and synthetic auth recovery
+        env:
+          RELAYWA_REAL_DOCKER_REHEARSAL: 'true'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          node --test ops/relaywa-edge-worker/real-docker-rehearsal.test.mjs
