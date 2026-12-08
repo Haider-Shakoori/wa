@@ -5,7 +5,7 @@ import type {PoolClient} from 'pg';
 const phases=['planned','fenced','backup_verified','auth_ready','ownership_transferred','target_started','verified'] as const;
 type Phase=typeof phases[number];
 type Member={sessionId:string;organizationId:string;workerId:string;instanceId:string;epoch:string;engine:'baileys'|'chromium'};
-type Plan={sourceWorker:string;targetWorker:string;sourceInstance:string;targetInstance:string;sessions:Member[]};
+type Plan={mode?:'failback';approvalId?:string;priorIncidentId?:string;sourceWorker:string;targetWorker:string;sourceInstance:string;targetInstance:string;sessions:Member[]};
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[a-zA-Z0-9._:-]{1,160}$/.test(s);
 const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const check=(v:unknown,m:string)=>{if(!v)throw Error(m)};
@@ -26,8 +26,22 @@ export async function beginFailoverIncident(c:PoolClient,host:string,p:Plan){
  await c.query("SELECT pg_advisory_xact_lock(hashtextextended('relaywa-failover:'||$1,0))",[host]);
  const blocked=await c.query('SELECT id FROM relaywa_failover_incidents WHERE host_key=$1 AND (completed_at IS NULL OR cooldown_until>now()) LIMIT 1',[host]);
  check(blocked.rowCount===0,'Host incident or cooldown already active');
+ if(p.mode==='failback'){
+  check(uuid(p.approvalId)&&uuid(p.priorIncidentId),'Valid supervised failback approval required');
+  const prior=await c.query<{source_instance:string;target_instance:string;cohort:Member[]}>("SELECT source_instance::text,target_instance::text,cohort FROM relaywa_failover_incidents WHERE id=$1 AND host_key=$2 AND phase='verified' AND completed_at IS NOT NULL AND cooldown_until<=now() AND NOT manual_recovery_required FOR SHARE",[p.priorIncidentId,host]);
+  const old=prior.rows[0];
+  check(old&&old.target_instance===p.sourceInstance&&old.source_instance!==p.targetInstance,'Prior incident or fresh target identity mismatch');
+  const previous=new Map(old.cohort.map(s=>[s.sessionId,s]));
+  check(previous.size===cohort.length&&cohort.every(s=>{
+   const former=previous.get(s.sessionId);
+   return former&&former.organizationId===s.organizationId&&former.engine===s.engine&&former.workerId===p.targetWorker&&(BigInt(former.epoch)+1n).toString()===s.epoch;
+  }),'Failback cohort changed; manual reconciliation required');
+  const identities=await c.query<{id:string;worker_id:string;revoked_at:unknown}>('SELECT id::text,worker_id,revoked_at FROM relaywa_runtime_instances WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',[[old.source_instance,p.sourceInstance,p.targetInstance]]);
+  const original=identities.rows.find(x=>x.id===old.source_instance),source=identities.rows.find(x=>x.id===p.sourceInstance),target=identities.rows.find(x=>x.id===p.targetInstance);
+  check(original?.revoked_at&&original.worker_id===p.targetWorker&&source&&!source.revoked_at&&source.worker_id===p.sourceWorker&&target&&!target.revoked_at&&target.worker_id===p.targetWorker,'Failback runtime identity mismatch');
+ }else check(p.mode===undefined&&p.approvalId===undefined&&p.priorIncidentId===undefined,'Unexpected failback approval');
  const incident=randomUUID();
- await c.query("INSERT INTO relaywa_failover_incidents(id,host_key,source_instance,target_instance,phase,cohort) VALUES($1,$2,$3,$4,'planned',$5::jsonb)",[incident,host,p.sourceInstance,p.targetInstance,JSON.stringify(cohort)]);
+ await c.query("INSERT INTO relaywa_failover_incidents(id,host_key,source_instance,target_instance,phase,cohort,operation_kind,approval_id,prior_incident_id) VALUES($1,$2,$3,$4,'planned',$5::jsonb,$6,$7,$8)",[incident,host,p.sourceInstance,p.targetInstance,JSON.stringify(cohort),p.mode==='failback'?'failback':'failover',p.approvalId??null,p.priorIncidentId??null]);
  await c.query("INSERT INTO relaywa_failover_phase_events(incident_id,phase) VALUES($1,'planned')",[incident]);
  return incident;
 }
