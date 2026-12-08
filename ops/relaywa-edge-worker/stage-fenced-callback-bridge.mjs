@@ -16,6 +16,19 @@ for(const [file,patch] of [['worker-bridge.controller.ts',patchLegacyBridge],['w
  const path=resolve(out,'worker-bridge',file);
  await writeFile(path,patch(await readFile(path,'utf8')));
 }
+// Preserve live message service except for explicit instance-bound routing.
+const messagesPath=resolve(out,'messages/messages.service.ts');
+let messages=await readFile(messagesPath,'utf8');
+function exact(source,anchor,replacement){
+ if(source.split(anchor).length!==2)throw Error('Unexpected fenced dispatch routing anchor');
+ return source.replace(anchor,replacement);
+}
+messages="import { resolveFencedDispatch } from '../worker-ownership/fenced-dispatch-routing';\n"+messages;
+messages=exact(messages,"const owner=await this.db.query<{worker_id:string}>('SELECT worker_id FROM whatsapp_sessions WHERE id=$1 AND organization_id=$2',[sessionId,organizationId]);","const owner=await this.db.query<{worker_id:string;ownership_instance_id:string|null}>('SELECT worker_id,ownership_instance_id FROM whatsapp_sessions WHERE id=$1 AND organization_id=$2',[sessionId,organizationId]);");
+messages=exact(messages,"    const secret=process.env.WORKER_DISPATCH_SECRET||process.env.JWT_SECRET;\n    const payload=file?new Uint8Array(file):undefined;","    const instanceId=owner.rows[0]?.ownership_instance_id;\n    const secret=process.env.WORKER_DISPATCH_SECRET||process.env.JWT_SECRET;\n    const payload=file?new Uint8Array(file):undefined;");
+messages=exact(messages,"      const routes=JSON.parse(process.env.WORKER_DISPATCH_URLS||'{}') as Record<string,string>;","      if(instanceId){\n        const route=resolveFencedDispatch(instanceId,sessionId,message.id);\n        const response=await fetch(route.url,{method:'POST',redirect:'error',headers:{authorization:'Bearer '+route.secret,...(file?{'content-type':'application/octet-stream'}:{})},...(payload?{body:payload}:{}),signal:AbortSignal.timeout(120000)});\n        if(!response.ok)throw new ServiceUnavailableException({message:'Fenced worker response unavailable. Check message status before retrying.',messageId:message.id});\n        return await this.get(organizationId,sessionId,message.id);\n      }\n      const routes=JSON.parse(process.env.WORKER_DISPATCH_URLS||'{}') as Record<string,string>;");
+messages=exact(messages,"      // A transport timeout can have an unknown outcome. Do not retry or mark an in-flight send failed.","      // A fenced dispatch may have an unknown outcome. Never change its queue state from an ambiguous response.\n      if(instanceId)throw new ServiceUnavailableException({message:'Fenced worker response unavailable. Check message status before retrying.',messageId:message.id});\n      // A transport timeout can have an unknown outcome. Do not retry or mark an in-flight send failed.");
+await writeFile(messagesPath,messages);
 const modulePath=resolve(out,'app.module.ts');
 let source=await readFile(modulePath,'utf8');
 const anchor='controllers: [AppController, WorkerBridgeController,';
