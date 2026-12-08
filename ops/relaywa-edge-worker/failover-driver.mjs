@@ -15,7 +15,7 @@ function stableId(incident,session,kind){
 }
 export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,host,backupKey,executeDocker,now=Date.now}){
  check(typeof db?.transaction==='function'&&Buffer.isBuffer(backupKey)&&backupKey.length===32,'Coordinator database and backup key required');
- check(typeof host?.observe==='function'&&typeof host?.verifySupervisors==='function'&&typeof host?.prepareTarget==='function'&&typeof host?.startTarget==='function'&&typeof host?.verifyTarget==='function','Verified host launcher required');
+ check(typeof host?.observe==='function'&&typeof host?.verifySupervisors==='function'&&typeof host?.prepareTarget==='function'&&typeof host?.verifyTarget==='function','Verified host launcher required');
  const lock=createHostLock(lockPath);
  const docker=createDockerFence({source:inventory.source,target:inventory.target,
   verifyHostLock:()=>lock.verify(),verifySupervisors:host.verifySupervisors,execute:executeDocker});
@@ -86,10 +86,14 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
   },
   async startTarget(incident,plan,moves){
    await verifyFence(incident,plan);
-   const r=await host.startTarget(incident,plan,moves);
+   const r=await docker.startFencedTarget(incident,plan);
    check(r?.started===true,'Target launch not confirmed');
   },
-  verifyTarget:(incident,plan)=>host.verifyTarget(incident,plan),
+  async verifyTarget(incident,plan){
+   const health=await host.verifyTarget(incident,plan);
+   const sourceStillFenced=await docker.verifySourceStillFenced(incident,plan);
+   return {...health,sourceStillFenced:sourceStillFenced&&health?.sourceStillFenced===true};
+  },
   finishIncident:incident=>tx(c=>journal.finishFailoverIncident(c,incident)),
   requireManualRecovery:incident=>tx(c=>journal.requireFailoverManualRecovery(c,incident))
  };
