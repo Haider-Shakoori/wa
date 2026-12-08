@@ -24,6 +24,7 @@ function fixture(patch={}){
   async moveAuth(id,plan,session){state.steps.push('move-'+session.sessionId);return {verified:true,sessionId:session.sessionId,reference:'auth-'+session.sessionId}},
   async recordAuthMove(id,sessionId,reference){assert.equal(id,state.incident);state.moved.push({sessionId,reference})},
   async transferOwnership(id,plan,moves){assert.equal(state.phase,'auth_ready');assert.deepEqual(moves,state.moved);state.steps.push('transfer');state.phase='ownership_transferred';state.steps.push(state.phase);return {committed:true,phase:state.phase,count:plan.sessions.length}},
+  async authorizeTargetRecovery(id,plan){assert.equal(state.phase,'ownership_transferred');state.steps.push('authorize-recovery');return {committed:true,count:plan.sessions.length,leaseMs:45000}},
   async startTarget(){assert.equal(state.phase,'ownership_transferred');state.steps.push('start-target')},
   async verifyTarget(){return {sourceStillFenced:true,routingVerified:true,recoveredSessions:2}},
   async finishIncident(id,policy){assert.equal(state.phase,'verified');assert.deepEqual(policy,{cooldownUntil:now+600000,manualFailback:true});state.incident=null;state.snapshot.cooldownUntil=policy.cooldownUntil},
@@ -43,7 +44,7 @@ test('only fresh independently confirmed crash plus all readiness gates permits 
 test('cohort promotion is ordered and blocks automatic failback and repeated ticks',async()=>{
  const {driver,state}=fixture();const result=await runFailoverCycle(driver);
  assert.deepEqual(result,{action:'promoted',incidentId:'incident-1',recoveredSessions:2});
- assert.deepEqual(state.steps,['planned','establish-fence','fenced','backup_verified','move-a','move-b','auth_ready','transfer','ownership_transferred','start-target','target_started','verified']);
+ assert.deepEqual(state.steps,['planned','establish-fence','fenced','backup_verified','move-a','move-b','auth_ready','transfer','ownership_transferred','authorize-recovery','start-target','target_started','verified']);
  assert.equal((await runFailoverCycle(driver)).reason,'incident-or-cooldown');
 });
 test('lost fence blocks auth move and leaves incident open',async()=>{
