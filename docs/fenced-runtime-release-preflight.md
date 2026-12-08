@@ -38,3 +38,9 @@ This release is staged only. Do not run a migration, restart a service, enroll a
 ## Remaining blockers
 
 Production host observation and independent supervisor proof; coordinator role and route provisioning; initial primary enrollment; inactive-session disposition; real engine/dispatch and callback parity; isolated end-to-end drill. Do not enable automatic promotion until all blockers are resolved.
+
+## Initial enrollment update
+
+Migration 063 adds the enrollment and inactive-session disposition journal. The staged initial cutover binds the exact approved connected cohort to a fresh runtime instance and increments ownership epochs. Logged-out sessions retain their records and status, but are placed under a revoked quarantine identity with no worker assignment or lease. This is an explicit temporary restriction: ordinary lifecycle requests for these sessions are rejected by the staged bridge until supervised reassignment is implemented. Do not enroll production before this reconnect path and dynamic provisioning for newly created sessions are complete.
+
+Historical claimed outbound rows remain untouched. Initial recovery leases are granted only once after binding. The existing release package predates migration 063 and must be rebuilt; do not use it for activation.
