@@ -36,6 +36,7 @@ async function main(){
  process.once('SIGTERM',()=>void shutdown(false));
  process.once('SIGINT',()=>void shutdown(false));
  runtime=await startFencedStandbyRuntime({workerId:manifest.workerId,instanceId:manifest.instanceId,sessions:manifest.sessions,apiUrl:manifest.apiUrl,token,
+ dynamicAuthRoots:process.env.FENCED_DYNAMIC_ADMISSION_ENABLED==='true'?{baileys:'/data/fenced-auth/baileys',chromium:'/data/fenced-auth/chromium'}:null,
  onFault:()=>{faulted=true;if(runtime)void shutdown(true)}});
  if(closing||faulted){await runtime.close();throw Error('Recovery interrupted')}
  dispatch=await startFencedDispatch({runtime,secret,port:manifest.dispatchPort});
