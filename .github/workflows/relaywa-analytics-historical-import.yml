@@ -1,0 +1,68 @@
+name: RelayWA analytics historical import
+on:
+  push:
+    branches: [feat/registration-analytics-20261207]
+    paths: ['.github/workflows/relaywa-analytics-historical-import.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: relaywa-production-analytics-import
+  cancel-in-progress: false
+jobs:
+  import:
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'ops: run guarded RelayWA D1 analytics import'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_DATABASE_ID: 967df9ac-f1f7-468f-86d8-cfb04ac3b752
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      SSH_HOST: ${{ secrets.RELAYWA_DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.RELAYWA_DEPLOY_USER }}
+      SSH_KEY: ${{ secrets.RELAYWA_DEPLOY_SSH_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.RELAYWA_DEPLOY_KNOWN_HOSTS }}
+      SSH_PORT: ${{ vars.RELAYWA_DEPLOY_PORT || '22' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Verify importer before production transfer
+        run: node --test apps/api/test/cloudflare-analytics-sync.test.mjs
+      - name: Export only analytics and import via pinned-host SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for v in SSH_HOST SSH_USER SSH_KEY SSH_KNOWN_HOSTS CLOUDFLARE_D1_READ_TOKEN; do
+            test -n "${!v}" || { echo "Missing configured credential: $v"; exit 1; }
+          done
+          printf '%s\n' "$SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$tmp/known_hosts"
+          transport=(ssh -T -i "$tmp/key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=10 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST")
+          cat > "$tmp/cursor.mjs" <<'JS'
+          import {createRequire} from 'node:module';
+          const {Client}=createRequire(import.meta.url)('pg');
+          const c=new Client({connectionString:process.env.DATABASE_URL});
+          await c.connect();
+          try {
+            const target=(await c.query('SELECT current_database() AS db,current_schema() AS schema')).rows[0];
+            if(target.db!=='relaywa_nov9_live_candidate'||target.schema!=='d1_snapshot_20261108')throw Error('Unexpected target');
+            const state=(await c.query("SELECT to_regclass('website_analytics_sync_state') AS name")).rows[0].name;
+            console.log(state?(await c.query("SELECT last_id FROM website_analytics_sync_state WHERE source='cloudflare-d1-relaywa'")).rows[0].last_id:0);
+          } finally {await c.end()}
+          JS
+          encode() { base64 -w0 < "$1"; }
+          cursor_code=$(encode "$tmp/cursor.mjs")
+          cursor=$("${transport[@]}" "docker exec relaywa-api-candidate-20261109 node --input-type=module -e \"\$(printf '%s' '$cursor_code' | base64 -d)\"")
+          [[ "$cursor" =~ ^[0-9]+$ ]] || { echo 'Invalid VPS cursor'; exit 1; }
+          echo "VPS cursor: $cursor"
+          node apps/api/scripts/export-cloudflare-pageviews.mjs "$cursor" "$tmp/snapshot.json"
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; console.log("process.env.RELAYWA_ANALYTICS_MIGRATION="+JSON.stringify(readFileSync(process.argv[1],"utf8"))+";");' apps/api/migrations/054_cloudflare_analytics_sync.sql > "$tmp/import.mjs"
+          cat apps/api/scripts/sync-cloudflare-pageviews.mjs apps/api/scripts/import-cloudflare-pageviews-stdin.mjs >> "$tmp/import.mjs"
+          node --check "$tmp/import.mjs"
+          encoded=$(encode "$tmp/import.mjs")
+          "${transport[@]}" "docker exec -i relaywa-api-candidate-20261109 node --input-type=module -e \"\$(printf '%s' '$encoded' | base64 -d)\"" < "$tmp/snapshot.json"

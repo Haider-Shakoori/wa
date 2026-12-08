@@ -1,6 +1,7 @@
 import { Injectable, BadRequestException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import { isIP } from 'node:net';
+import { workspaceConversionSql } from './workspace-conversion.sql';
 
 export type WebsiteView = {
   visitorKey: string;
@@ -33,6 +34,7 @@ export class WebsiteAnalyticsService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.db.query(`DELETE FROM website_pageviews
         WHERE visit_day < (now() AT TIME ZONE 'UTC')::date - 90`);
+      await this.db.query(`DELETE FROM registration_analytics_attempts WHERE started_at < now()-interval '90 days'`);
     } catch (error) {
       console.error('[website-analytics] retention cleanup failed:',error instanceof Error?error.message:'database error');
     }
@@ -144,7 +146,60 @@ export class WebsiteAnalyticsService implements OnModuleInit, OnModuleDestroy {
         WHERE NOT is_excluded AND traffic_type='human' AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)
         GROUP BY device_type ORDER BY hits DESC`,[days]),
     ]);
+    // This is an aggregate comparison, not a person-level funnel. The
+    // privacy-preserving visitor digest is intentionally not linked to accounts.
+    const [registrationTraffic, registrations, registrationCountries, registrationSources] = await Promise.all([
+      this.db.query(`SELECT count(*)::int AS pageviews,
+        count(DISTINCT (visit_day,visitor_key))::int AS daily_unique_visitors
+        FROM website_pageviews WHERE NOT is_excluded AND traffic_type='human'
+        AND path IN ('/register','/register/')
+        AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)`,[days]),
+      this.db.query(`SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM user_auth_identities i WHERE i.user_id=u.id
+            AND i.provider IN ('google','github')
+            AND i.created_at >= u.created_at - interval '1 minute'
+            AND i.created_at <= u.created_at + interval '5 minutes'
+          ) THEN (SELECT i.provider FROM user_auth_identities i WHERE i.user_id=u.id
+            AND i.provider IN ('google','github')
+            AND i.created_at >= u.created_at - interval '1 minute'
+            AND i.created_at <= u.created_at + interval '5 minutes'
+            ORDER BY i.created_at,i.provider LIMIT 1) ELSE 'email_or_unknown' END AS method,
+          count(*)::int AS accounts
+        FROM users u WHERE u.created_at >= ((now() AT TIME ZONE 'UTC')::date - ($1::int-1))::timestamp AT TIME ZONE 'UTC'
+        GROUP BY 1 ORDER BY 1`,[days]),
+      this.db.query(`SELECT country_code,count(*)::int AS views,
+        count(DISTINCT (visit_day,visitor_key))::int AS daily_unique_visitors
+        FROM website_pageviews WHERE NOT is_excluded AND traffic_type='human'
+          AND path IN ('/register','/register/')
+          AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)
+        GROUP BY country_code ORDER BY views DESC LIMIT 25`,[days]),
+      this.db.query(`SELECT coalesce(referrer_host,'Direct / unknown') AS source,
+        count(*)::int AS views FROM website_pageviews
+        WHERE NOT is_excluded AND traffic_type='human' AND path IN ('/register','/register/')
+          AND visit_day >= (now() AT TIME ZONE 'UTC')::date - ($1::int-1)
+        GROUP BY source ORDER BY views DESC LIMIT 15`,[days]),
+    ]);
+    const attempts=await this.db.query(`SELECT provider,
+      count(*)::int AS attempts,
+      count(*) FILTER(WHERE outcome='created')::int AS created,
+      count(*) FILTER(WHERE outcome='existing_account')::int AS existing_accounts,
+      count(*) FILTER(WHERE outcome='failed')::int AS failed,
+      count(*) FILTER(WHERE outcome='cancelled')::int AS cancelled,
+      count(*) FILTER(WHERE outcome='started' AND started_at < now()-interval '15 minutes')::int AS presumed_abandoned,
+      count(*) FILTER(WHERE outcome='started' AND started_at >= now()-interval '15 minutes')::int AS pending
+      FROM registration_analytics_attempts WHERE started_at >= ((now() AT TIME ZONE 'UTC')::date - ($1::int-1))::timestamp AT TIME ZONE 'UTC'
+      GROUP BY provider ORDER BY provider`,[days]);
+    const failureReasons=await this.db.query(`SELECT provider,reason,count(*)::int AS attempts
+      FROM registration_analytics_attempts WHERE outcome='failed' AND started_at >= ((now() AT TIME ZONE 'UTC')::date - ($1::int-1))::timestamp AT TIME ZONE 'UTC'
+      GROUP BY provider,reason ORDER BY attempts DESC`,[days]);
+    const conversion=await this.db.query(workspaceConversionSql,[days]);
     return {
+      registration: {traffic:registrationTraffic.rows[0],accountsByMethod:registrations.rows,
+        countries:registrationCountries.rows,sources:registrationSources.rows,
+        attemptsByProvider:attempts.rows,failureReasons:failureReasons.rows,
+        workspaceConversion:conversion.rows[0],
+        conversionNote:'New workspaces in the selected UTC date range; connection and paid conversion are independent milestones observed through today. Deleted history and refunded payments may affect counts. Only positive paid manual or live Stripe payments qualify; trial, sandbox and demo payments are excluded.',
+        note:'Registration document requests only. Account counts are independent of visits; methods are inferred from social identities linked near account creation. No person-level visitor attribution. Attempts are server-observed submissions or GitHub OAuth starts; unresolved attempts older than 15 minutes are presumed abandoned. GitHub success means account authorization completed, not token exchange.'},
       days, since: new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0,10),
       generatedAt: new Date().toISOString(),
       summary: summary.rows[0], trend:trend.rows, countries:countries.rows,

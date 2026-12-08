@@ -13,6 +13,17 @@ type TrafficReport={
   pages:Array<{path:string;human:number;automated:number}>;
   sources:Array<{source:string;hits:number}>;
   devices:Array<{device_type:string;hits:number}>;
+  registration?: {
+    traffic:{pageviews:number;daily_unique_visitors:number};
+    accountsByMethod:Array<{method:string;accounts:number}>;
+    attemptsByProvider?:Array<{provider:string;attempts:number;created:number;existing_accounts:number;failed:number;cancelled:number;presumed_abandoned:number;pending:number}>;
+    failureReasons?:Array<{provider:string;reason:string;attempts:number}>;
+    workspaceConversion?:{workspaces:number;connected:number;paid:number;connected_and_paid:number};
+    conversionNote?:string;
+    countries:Array<{country_code:string;views:number;daily_unique_visitors:number}>;
+    sources:Array<{source:string;views:number}>;
+    note:string;
+  };
   note:string;
 };
 const number=(n:number|undefined)=>n===undefined?'—':Number(n).toLocaleString();
@@ -89,6 +100,38 @@ export function PlatformWebsiteTraffic({token}:{token:string}){
       <div className="panel"><span>Declared crawler hits</span><strong>{number(summary?.declared_bot_hits)}</strong><small>Bot user-agent claims</small></div>
       <div className="panel"><span>Suspected automated hits</span><strong>{number(summary?.suspected_bot_hits)}</strong><small>Non-browser clients and headless tools</small></div>
     </div>
+    <section className="panel website-traffic-panel" aria-label="Registration analytics">
+      <h3>Registration analytics</h3>
+      <p className="muted">First-party registration document visits and independently counted new accounts.</p>
+      {!report?.registration ? <p className="muted">Registration reporting is unavailable on this API version.</p> : <>
+        <div className="website-traffic-stats">
+          <div className="panel"><span>Registration pageviews</span><strong>{number(report.registration.traffic.pageviews)}</strong></div>
+          <div className="panel"><span>Estimated daily unique visitors</span><strong>{number(report.registration.traffic.daily_unique_visitors)}</strong></div>
+          <div className="panel"><span>New accounts</span><strong>{number(report.registration.accountsByMethod.reduce((n,row)=>n+Number(row.accounts),0))}</strong></div>
+        </div>
+        <h4>New accounts by inferred method</h4>
+        {report.registration.accountsByMethod.map(row=><div className="website-traffic-list-row" key={row.method}><span>{row.method==='email_or_unknown'?'Email / unknown':row.method==='google'?'Google':'GitHub'}</span><b>{number(row.accounts)}</b></div>)}
+        <h4>Registration attempt outcomes</h4>
+        {report.registration.attemptsByProvider?.length ? report.registration.attemptsByProvider.map(row=><div className="website-traffic-list-row" key={row.provider}><span>{row.provider} · {number(row.created)} new accounts · {number(row.existing_accounts)} existing · {number(row.failed)} failed · {number(row.cancelled)} cancelled · {number(row.presumed_abandoned)} presumed abandoned · {number(row.pending)} pending</span><b>{number(row.attempts)} attempts</b></div>) : <p className="muted">No tracked attempts yet.</p>}
+        <h4>Registration failure reasons</h4>
+        {report.registration.failureReasons?.map(row=><div className="website-traffic-list-row" key={row.provider+':'+row.reason}><span>{row.provider} · {row.reason.replaceAll('_',' ')}</span><b>{number(row.attempts)}</b></div>)}
+        <h4>New workspace conversion</h4>
+        {report.registration.workspaceConversion && (()=>{const c=report.registration.workspaceConversion;const pct=(n:number)=>c.workspaces?((n/c.workspaces)*100).toFixed(1)+'%':'—';return <>
+          <div className="website-traffic-stats">
+            <div className="panel"><span>New workspaces</span><strong>{number(c.workspaces)}</strong></div>
+            <div className="panel"><span>WhatsApp connected</span><strong>{number(c.connected)}</strong><small>{pct(c.connected)} of new workspaces</small></div>
+            <div className="panel"><span>Paid customers</span><strong>{number(c.paid)}</strong><small>{pct(c.paid)} of new workspaces</small></div>
+            <div className="panel"><span>Connected and paid</span><strong>{number(c.connected_and_paid)}</strong><small>{pct(c.connected_and_paid)} of new workspaces</small></div>
+          </div>
+          <p className="muted">{report.registration.conversionNote}</p>
+        </>;})()}
+        <h4>Registration visitors by country</h4>
+        {report.registration.countries.map(row=><div className="website-traffic-list-row" key={row.country_code}><span>{countryName(row.country_code)} · {number(row.daily_unique_visitors)} estimated visitors</span><b>{number(row.views)} views</b></div>)}
+        <h4>Registration traffic sources</h4>
+        {report.registration.sources.map(row=><div className="website-traffic-list-row" key={row.source}><span>{row.source}</span><b>{number(row.views)}</b></div>)}
+        <p className="muted">{report.registration.note} Historical unrecorded visits cannot be recovered.</p>
+      </>}
+    </section>
     <div className="panel website-traffic-verification">
       <div><strong>Verified Google/Bing/Apple crawler hits</strong><b>{number(summary?.verified_bot_hits)}</b></div>
       <div><strong>Unverified crawler claims</strong><b>{number(summary?.unverified_bot_hits)}</b></div>

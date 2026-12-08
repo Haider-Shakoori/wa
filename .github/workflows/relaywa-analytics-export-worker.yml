@@ -1,0 +1,48 @@
+name: RelayWA dedicated analytics export Worker
+on:
+  push:
+    branches: [feat/registration-analytics-20261207]
+    paths: ['.github/workflows/relaywa-analytics-export-worker.yml']
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: github.event.head_commit.message == 'ops deploy dedicated analytics export worker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: node --test ops/relaywa-analytics-bridge/export-worker.test.mjs
+      - name: Deploy only the new dedicated export Worker
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFile} from 'node:fs/promises';
+          const base='https://api.cloudflare.com/client/v4/accounts/'+process.env.CF_ACCOUNT;
+          const name='relaywa-analytics-export';
+          const headers={authorization:'Bearer '+process.env.CF_TOKEN};
+          async function api(path,options={}){
+            const r=await fetch(base+path,{...options,headers:{...headers,...options.headers}});
+            const j=await r.json();
+            if(!r.ok||!j.success)throw Error(path+' HTTP '+r.status+' '+(j.errors??[]).map(x=>x.code).join(','));
+            return j.result;
+          }
+          const sub=await api('/workers/subdomain');
+          if(!/^[a-z0-9-]+$/.test(sub.subdomain??''))throw Error('Account workers.dev subdomain unavailable');
+          const scripts=await api('/workers/scripts');
+          if(scripts.some(s=>s.id===name))throw Error('Dedicated Worker already exists; inspect before updating');
+          const data=new FormData();
+          data.append('metadata',new Blob([JSON.stringify({main_module:'export-worker.mjs',compatibility_date:'2026-12-08',bindings:[{type:'d1',name:'DB',id:'967df9ac-f1f7-468f-86d8-cfb04ac3b752'}]})],{type:'application/json'}),'metadata.json');
+          data.append('export-worker.mjs',new Blob([await readFile('ops/relaywa-analytics-bridge/export-worker.mjs')],{type:'application/javascript+module'}),'export-worker.mjs');
+          await api('/workers/scripts/'+name,{method:'PUT',body:data});
+          await api('/workers/scripts/'+name+'/subdomain',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:true,previews_enabled:false})});
+          const url='https://'+name+'.'+sub.subdomain+'.workers.dev';
+          console.log('EXPORT_ENDPOINT '+url);
+          const r=await fetch(url+'/v1/high',{redirect:'error'});
+          console.log('UNSIGNED_HTTP '+r.status);
+          if(r.status!==401)throw Error('Unsigned access did not return 401');
+          NODE
