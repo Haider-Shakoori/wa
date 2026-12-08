@@ -41,7 +41,7 @@ jobs:
         run: node --test ops/relaywa-edge-worker/docker-fence.test.mjs ops/relaywa-edge-worker/encrypted-auth-backup.test.mjs
 
       - name: Verify replacement worker startup and private dispatch with synthetic engine
-        run: node --test apps/worker/test/fenced-standby-runtime.test.mjs apps/worker/test/scoped-runtime-store.test.mjs
+        run: node --test apps/worker/test/fenced-standby-runtime.test.mjs apps/worker/test/scoped-runtime-store.test.mjs apps/worker/test/background-services.test.mjs
 
       - name: Exercise composed failover driver and actual Linux host lock with synthetic profiles
         run: node --test ops/relaywa-edge-worker/failover-driver.test.mjs
