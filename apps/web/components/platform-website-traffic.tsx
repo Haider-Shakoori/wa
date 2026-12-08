@@ -16,6 +16,8 @@ type TrafficReport={
   registration?: {
     traffic:{pageviews:number;daily_unique_visitors:number};
     accountsByMethod:Array<{method:string;accounts:number}>;
+    attemptsByProvider?:Array<{provider:string;attempts:number;created:number;existing_accounts:number;failed:number;cancelled:number;presumed_abandoned:number;pending:number}>;
+    failureReasons?:Array<{provider:string;reason:string;attempts:number}>;
     countries:Array<{country_code:string;views:number;daily_unique_visitors:number}>;
     sources:Array<{source:string;views:number}>;
     note:string;
@@ -107,6 +109,10 @@ export function PlatformWebsiteTraffic({token}:{token:string}){
         </div>
         <h4>New accounts by inferred method</h4>
         {report.registration.accountsByMethod.map(row=><div className="website-traffic-list-row" key={row.method}><span>{row.method==='email_or_unknown'?'Email / unknown':row.method==='google'?'Google':'GitHub'}</span><b>{number(row.accounts)}</b></div>)}
+        <h4>Registration attempt outcomes</h4>
+        {report.registration.attemptsByProvider?.length ? report.registration.attemptsByProvider.map(row=><div className="website-traffic-list-row" key={row.provider}><span>{row.provider} · {number(row.created)} new accounts · {number(row.existing_accounts)} existing · {number(row.failed)} failed · {number(row.cancelled)} cancelled · {number(row.presumed_abandoned)} presumed abandoned · {number(row.pending)} pending</span><b>{number(row.attempts)} attempts</b></div>) : <p className="muted">No tracked attempts yet.</p>}
+        <h4>Registration failure reasons</h4>
+        {report.registration.failureReasons?.map(row=><div className="website-traffic-list-row" key={row.provider+':'+row.reason}><span>{row.provider} · {row.reason.replaceAll('_',' ')}</span><b>{number(row.attempts)}</b></div>)}
         <h4>Registration visitors by country</h4>
         {report.registration.countries.map(row=><div className="website-traffic-list-row" key={row.country_code}><span>{countryName(row.country_code)} · {number(row.daily_unique_visitors)} estimated visitors</span><b>{number(row.views)} views</b></div>)}
         <h4>Registration traffic sources</h4>
