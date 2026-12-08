@@ -33,7 +33,7 @@ async function fixture(fn){
   const now=1800000000000,backupKey=randomBytes(32);
   const snapshot={enabled:true,gates:Object.fromEntries(gates.map(k=>[k,true])),apiHealthy:true,databaseHealthy:true,hostHealthy:true,observedAt:now,primaryHeartbeatAt:now-121000,standbyHeartbeatAt:now-1000,standbyMode:'heartbeat-only',primaryProcessState:'stopped',primaryStopConfirmed:true,completeSourceInventory:true,targetOwnedSessions:0,sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[{sessionId,organizationId:org,workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}]};
   const state={phase:null,incident:null,moves:[],backups:[],starts:0,transfers:0,prepared:null,manual:false,admissions:[]};
-  const db={transaction:async fn=>fn({fixture:true})};
+  const db={transaction:async fn=>fn({fixture:true,query:async()=>({rows:[]})})};
   const journal={
    async beginFailoverIncident(){state.incident=randomUUID();state.phase='planned';return state.incident},
    async recordFailoverPhase(c,id,prev,next){assert.equal(id,state.incident);assert.equal(prev,state.phase);state.phase=next},
@@ -46,7 +46,7 @@ async function fixture(fn){
    async transferFencedOwnership(c,id,h,w,moves){assert.equal(state.phase,'auth_ready');assert.deepEqual(moves,state.moves);state.transfers++;state.phase='ownership_transferred';return {phase:state.phase,count:1}},
    async authorizeTargetRecovery(){assert.equal(state.phase,'ownership_transferred');return {count:1,leaseMs:45000}}
   };
-  const admission={async setRuntimeAdmission(c,instance,accepting){state.admissions.push({instance,accepting});if(accepting)assert.equal(state.phase,'verified')}};
+  const admission={async closeAdmissionForHandoff(c,plan){state.admissions.push({instance:plan.sourceInstance,accepting:false})},async openAdmissionAfterHandoff(c,id,instance){assert.equal(state.phase,'verified');assert.equal(state.completed,true);state.admissions.push({instance,accepting:true})}};
   const host={
    async observe(){return {...snapshot,openIncident:!!state.incident}},
    async verifySupervisors(){return {sourceRestartBlocked:true,targetStartBlocked:true,inventoryVerified:true}},
