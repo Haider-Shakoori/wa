@@ -81,3 +81,24 @@ export async function completeOwnedMessage(c:PoolClient,g:WorkClaim,result:{kind
  WHERE id::text=$1 AND provider_message_id IS NULL AND sent_at IS NULL`,[g.id,result.error.slice(0,2000)]);
  return r.rowCount===1;
 }
+
+// Only a trusted runtime's proven pre-send failure may call this. Preserve
+// the original attempt and deadline; never requeue a claimed historical row.
+export async function retryOwnedMessage(c:PoolClient,g:WorkClaim){
+ const attempt=Number(g.attempt);
+ if(!Number.isInteger(attempt)||attempt<1||attempt>3||!await lockRuntimeOwnership(c,g))return {ownershipAccepted:false,scheduled:false};
+ const r=await c.query(`SELECT status,retry_pending FROM whatsapp_messages
+ WHERE id::text=$1 AND session_id::text=$2 AND organization_id::text=$3
+ AND worker_id=$4 AND claim_ownership_epoch=$5::bigint AND attempts=$6::bigint FOR UPDATE`,
+ [g.id,g.sessionId,g.organizationId,g.workerId,g.epoch,g.attempt]);
+ if(!r.rows[0])return {ownershipAccepted:false,scheduled:false};
+ if(r.rows[0].status==='queued'&&r.rows[0].retry_pending===true)return {ownershipAccepted:true,scheduled:true};
+ const delay=[15,30,60][attempt-1];
+ const updated=await c.query(`UPDATE whatsapp_messages SET status='queued',retry_pending=true,
+ next_attempt_at=now()+($2::int*interval '1 second'),claimed_at=NULL,
+ last_error='Session unavailable before send; retry scheduled',updated_at=now()
+ WHERE id::text=$1 AND status='claimed' AND direction='outbound' AND message_type='text'
+ AND attempts<max_attempts AND max_attempts<=4 AND provider_message_id IS NULL AND sent_at IS NULL
+ AND retry_expires_at>now()+($2::int*interval '1 second')`,[g.id,delay]);
+ return {ownershipAccepted:true,scheduled:updated.rowCount===1};
+}
