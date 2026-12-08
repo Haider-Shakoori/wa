@@ -13,8 +13,8 @@ function stableId(incident,session,kind){
  const h=createHash('sha256').update(JSON.stringify([incident,session,kind])).digest('hex').slice(0,32);
  return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
 }
-export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,host,backupKey,executeDocker,now=Date.now}){
- check(typeof db?.transaction==='function'&&Buffer.isBuffer(backupKey)&&backupKey.length===32,'Coordinator database and backup key required');
+export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,transfer,host,backupKey,backupKeyReference,executeDocker,now=Date.now}){
+ check(typeof db?.transaction==='function'&&Buffer.isBuffer(backupKey)&&backupKey.length===32&&typeof backupKeyReference==='string'&&/^[a-zA-Z0-9._:-]{1,160}$/.test(backupKeyReference),'Coordinator database, backup key and key reference required');
  check(typeof host?.observe==='function'&&typeof host?.verifySupervisors==='function'&&typeof host?.prepareTarget==='function'&&typeof host?.verifyTarget==='function','Verified host launcher required');
  const lock=createHostLock(lockPath);
  const docker=createDockerFence({source:inventory.source,target:inventory.target,
@@ -53,9 +53,10 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
     const name=session.engine==='baileys'?session.sessionId:'session-'+session.sessionId;
     const result=await createEncryptedAuthBackup({authRoot:join(sourceFor(session),name),backupRoot:inventory.backupRoot,backupId:stableId(incident,session.sessionId,'backup'),key:backupKey,verifyFence:async()=>Boolean(await verifyFence(incident,plan))});
     check(result.verified===true,'Session backup not verified');
+    await tx(c=>journal.recordFailoverBackup(c,incident,{sessionId:session.sessionId,backupId:stableId(incident,session.sessionId,'backup'),archiveSha256:result.reference.split(':').at(-1),manifest:result.manifest,keyReference:backupKeyReference}));
     refs.push([session.sessionId,result.reference]);
    }
-   return {verified:true,reference:'cohort:'+createHash('sha256').update(JSON.stringify(refs)).digest('hex')};
+   return {verified:true,reference:'cohort:'+createHash('sha256').update(JSON.stringify(refs.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0))).digest('hex')};
   },
   async moveAuth(incident,plan,session){
    const input=await authInput(incident,plan,session);
