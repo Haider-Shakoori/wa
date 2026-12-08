@@ -85,7 +85,7 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
    // Prepare the stopped target's private manifest and explicit API route
    // before authorizing a lease. The host adapter must not launch anything.
    const manifest=plan.sessions.map(s=>({id:s.sessionId,organization_id:s.organizationId,worker_id:plan.targetWorker,ownership_instance_id:plan.targetInstance,ownership_epoch:(BigInt(s.epoch)+1n).toString(),engine:s.engine,status:'reconnecting',authRoot:movedRoots.get(s.sessionId)}));
-   const prepared=await host.prepareTarget(incident,plan,manifest);
+   const prepared=await host.prepareTarget(incident,plan,manifest,async()=>Boolean(await verifyFence(incident,plan)));
    check(prepared?.verified===true,'Target manifest or route not verified');
    await verifyFence(incident,plan);
    const r=await tx(c=>transfer.transferFencedOwnership(c,incident,hostKey,plan.targetWorker,moves));
@@ -102,7 +102,7 @@ export function createFailoverDriver({hostKey,lockPath,inventory,db,journal,tran
    check(r?.started===true,'Target launch not confirmed');
   },
   async verifyTarget(incident,plan){
-   const health=await host.verifyTarget(incident,plan);
+   const health=await host.verifyTarget(incident,plan,()=>docker.verifySourceStillFenced(incident,plan));
    const sourceStillFenced=await docker.verifySourceStillFenced(incident,plan);
    const verified=sourceStillFenced&&health?.sourceStillFenced===true&&health?.routingVerified===true&&health?.recoveredSessions===plan.sessions.length;
    completedTarget=verified?{incident,instanceId:plan.targetInstance}:null;
