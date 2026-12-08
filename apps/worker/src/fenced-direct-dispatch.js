@@ -12,6 +12,10 @@ export async function startFencedDispatch({runtime,secret,host='127.0.0.1',port=
   const respond=(code,body)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body))};
   const actual=Buffer.from(req.headers.authorization??'');
   if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return respond(401,{message:'Unauthorized'});
+  if(req.method==='GET'&&req.url==='/fenced-health'){
+   const accepting=runtime.isAccepting();
+   return respond(accepting?200:503,{instanceId:runtime.instanceId,accepting,sessionIds:runtime.sessionIds});
+  }
   const m=req.url?.match(route);
   if(req.method!=='POST'||!m)return respond(404,{message:'Not found'});
   if(!runtime.isAccepting()||!runtime.sessionIds.includes(m[1]))return respond(503,{message:'Replacement runtime not available'});
