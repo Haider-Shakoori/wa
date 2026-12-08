@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {evaluateFailover,runFailoverCycle} from './failover-coordinator.mjs';
+import {randomUUID} from 'node:crypto';
+import {evaluateFailover,runFailoverCycle,runSupervisedFailbackCycle} from './failover-coordinator.mjs';
 const now=1800000000000;
 const gateNames=['runtimeEpochEnforced','legacyPathsFenced','instanceEnrollmentReady','authHandoffReady','encryptedBackupVerified','dispatchRoutingReady','standbyRuntimeReady','exclusiveHostLockReady','restartFencingReady','databaseTransferReady','recoveryDrillPassed'];
 function snapshot(){
@@ -79,4 +80,24 @@ test('exclusive host lock rejects concurrent tick',async()=>{
  driver.establishFence=async()=>gate;
  const a=runFailoverCycle(driver);await Promise.resolve();
  assert.equal((await runFailoverCycle(driver)).reason,'lock-busy');release();assert.equal((await a).action,'promoted');assert.equal(state.steps.filter(x=>x==='start-target').length,1);
+});
+
+test('supervised failback requires explicit verified approval and latest drained cohort, never automatic reversal',async()=>{
+ const {driver,state}=fixture();
+ Object.assign(state.snapshot,{primaryHeartbeatAt:now-1000,sourceDrained:true,newDispatchBlocked:true,targetFreshlyProvisioned:true});
+ const approval={id:randomUUID(),priorIncidentId:randomUUID(),sourceInstance:state.snapshot.sourceInstance,targetInstance:state.snapshot.targetInstance,sourceWorker:state.snapshot.sourceWorker,targetWorker:state.snapshot.targetWorker,sessions:state.snapshot.sessions.map(s=>({...s})),expiresAt:now+60000};
+ assert.equal((await runFailoverCycle(driver)).action,'hold');
+ assert.equal((await runSupervisedFailbackCycle(driver,approval)).reason,'failback-approval-required');
+ driver.verifyFailbackApproval=async()=>false;
+ assert.equal((await runSupervisedFailbackCycle(driver,approval)).reason,'failback-approval-unverified');
+ driver.verifyFailbackApproval=async()=>true;
+ assert.equal((await runSupervisedFailbackCycle(driver,{...approval,expiresAt:now})).reason,'failback-approval-binding-mismatch');
+ assert.equal((await runSupervisedFailbackCycle(driver,{...approval,sessions:approval.sessions.slice(0,1)})).reason,'failback-approval-binding-mismatch');
+ state.snapshot.sourceDrained=false;
+ assert.equal((await runSupervisedFailbackCycle(driver,approval)).reason,'supervised-failback-not-ready');
+ state.snapshot.sourceDrained=true;
+ const begin=driver.beginIncident;
+ driver.beginIncident=async plan=>{assert.equal(plan.mode,'failback');assert.equal(plan.approvalId,approval.id);assert.equal(plan.priorIncidentId,approval.priorIncidentId);return begin(plan)};
+ assert.equal((await runSupervisedFailbackCycle(driver,approval)).action,'promoted');
+ assert.equal(state.steps.filter(x=>x==='start-target').length,1);
 });
