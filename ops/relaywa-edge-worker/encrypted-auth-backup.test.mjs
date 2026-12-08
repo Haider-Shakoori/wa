@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,readFile,rm,readdir,lstat} from 'node:fs/promise
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {createEncryptedAuthBackup,verifyEncryptedAuthBackup} from './encrypted-auth-backup.mjs';
+import {createEncryptedAuthBackup,verifyEncryptedAuthBackup,restoreEncryptedAuthBackup} from './encrypted-auth-backup.mjs';
 async function fixture(fn){
  const root=await mkdtemp(join(tmpdir(),'relaywa-backup-fixture-'));
  try{
@@ -39,4 +39,25 @@ test('backup limit and invalid key fail closed',()=>fixture(async(input)=>{
  await assert.rejects(()=>createEncryptedAuthBackup({...input,key:Buffer.alloc(16)}),/32-byte/);
  await assert.rejects(()=>createEncryptedAuthBackup({...input,maxBytes:8}),/size limit/);
  assert.deepEqual(await readdir(input.backupRoot),[]);
+}));
+
+test('supervised restore checks trusted archive and tree digests, preserves source and never overwrites',()=>fixture(async(input,file)=>{
+ const backup=await createEncryptedAuthBackup(input);
+ const restoreRoot=join(input.backupRoot,'..','restore');await mkdir(restoreRoot,{mode:0o700});
+ const restoreId=randomUUID();
+ const options={backupRoot:input.backupRoot,backupId:input.backupId,restoreRoot,restoreId,key:input.key,
+ expectedArchiveSha256:backup.reference.split(':').at(-1),expectedManifest:backup.manifest,authorizeRecovery:async()=>true,verifyFence:async()=>true};
+ await assert.rejects(()=>restoreEncryptedAuthBackup({...options,authorizeRecovery:async()=>false}),/not authorized/);
+ await assert.rejects(()=>restoreEncryptedAuthBackup({...options,expectedArchiveSha256:'0'.repeat(64)}),/digest does not match/);
+ await assert.rejects(()=>restoreEncryptedAuthBackup({...options,expectedManifest:{...backup.manifest,sha256:'0'.repeat(64)}}),/tree integrity mismatch/);
+ assert.deepEqual(await readdir(restoreRoot),[]);
+ const restored=await restoreEncryptedAuthBackup(options);
+ assert.equal(restored.verified,true);assert.deepEqual(restored.manifest,backup.manifest);
+ assert.equal(await readFile(join(restored.profilePath,'synthetic.json'),'utf8'),'synthetic-only-private-auth-fixture');
+ assert.equal(await readFile(join(input.authRoot,'synthetic.json'),'utf8'),'synthetic-only-private-auth-fixture');
+ await assert.rejects(()=>restoreEncryptedAuthBackup(options),{code:'EEXIST'});
+ assert.equal(await readFile(join(restored.profilePath,'synthetic.json'),'utf8'),'synthetic-only-private-auth-fixture');
+ const bytes=await readFile(file);bytes[40]^=1;await writeFile(file,bytes);
+ await assert.rejects(()=>restoreEncryptedAuthBackup({...options,restoreId:randomUUID()}));
+ assert.deepEqual(await readdir(restoreRoot),[restoreId]);
 }));
