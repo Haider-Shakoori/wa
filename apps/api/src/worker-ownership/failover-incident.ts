@@ -1,6 +1,6 @@
 // Staged journal primitives; caller owns a transaction, holds host lock,
 // and supplies trusted physical evidence. No production driver or HTTP API.
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 const phases=['planned','fenced','backup_verified','auth_ready','ownership_transferred','target_started','verified'] as const;
 type Phase=typeof phases[number];
@@ -57,7 +57,12 @@ export async function recordFailoverPhase(c:PoolClient,incident:string,previous:
  check(next!=='ownership_transferred','Ownership transfer requires atomic database transition');
  let safe:Record<string,unknown>={};
  if(next==='fenced'){check(evidence.verified===true,'Fence evidence missing');safe={verified:true}}
- if(next==='backup_verified'){check(id(evidence.reference),'Backup evidence missing');safe={reference:evidence.reference}}
+ if(next==='backup_verified'){
+  const records=await c.query<{session_id:string;backup_id:string;archive_sha256:string}>('SELECT session_id,backup_id::text,archive_sha256 FROM relaywa_failover_backup_records WHERE incident_id=$1 ORDER BY session_id',[incident]);
+  check(records.rows.length===r.cohort.length&&r.cohort.every(s=>records.rows.some(b=>b.session_id===s.sessionId)),'Backup cohort incomplete');
+  const ref='cohort:'+createHash('sha256').update(JSON.stringify(records.rows.map(b=>[b.session_id,'encrypted:'+b.backup_id+':'+b.archive_sha256]))).digest('hex');
+  check(evidence.reference===ref,'Backup cohort reference mismatch');safe={reference:ref};
+ }
  if(next==='auth_ready'){
   const moves=await c.query('SELECT count(*)::int AS n FROM relaywa_failover_auth_moves WHERE incident_id=$1',[incident]);
   check(moves.rows[0].n===r.cohort.length,'Auth cohort incomplete');
@@ -72,4 +77,20 @@ export async function finishFailoverIncident(c:PoolClient,incident:string){
 }
 export async function requireFailoverManualRecovery(c:PoolClient,incident:string){
  await c.query('UPDATE relaywa_failover_incidents SET manual_recovery_required=true,updated_at=now() WHERE id=$1 AND completed_at IS NULL',[incident]);
+}
+
+type BackupRecord={sessionId:string;backupId:string;archiveSha256:string;manifest:{sha256:string;files:number;entries:number;bytes:number};keyReference:string};
+export async function recordFailoverBackup(c:PoolClient,incident:string,b:BackupRecord){
+ const r=await lock(c,incident);
+ const member=r.cohort.find(s=>s.sessionId===b.sessionId);
+ const hash=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+ const m=b.manifest;
+ check(r.phase==='fenced'&&member&&uuid(b.backupId)&&hash(b.archiveSha256)&&m&&hash(m.sha256)&&Number.isSafeInteger(m.files)&&m.files>0&&Number.isSafeInteger(m.entries)&&m.entries>=m.files&&m.entries<=100000&&Number.isSafeInteger(m.bytes)&&m.bytes>=0&&m.bytes<=2*1024**3&&id(b.keyReference),'Invalid backup recovery record');
+ const inserted=await c.query('INSERT INTO relaywa_failover_backup_records(incident_id,session_id,organization_id,source_instance,source_epoch,engine,backup_id,archive_sha256,tree_sha256,file_count,entry_count,byte_count,key_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING backup_id',[incident,b.sessionId,member!.organizationId,member!.instanceId,member!.epoch,member!.engine,b.backupId,b.archiveSha256,m.sha256,m.files,m.entries,m.bytes,b.keyReference]);
+ check(inserted.rowCount===1,'Backup record already exists; supervised inspection required');
+}
+// Host-only read operation. Not a customer API and never authorizes a restore.
+export async function readFailoverBackupRecord(c:PoolClient,incident:string,sessionId:string){
+ const r=await c.query('SELECT b.* FROM relaywa_failover_backup_records b WHERE b.incident_id=$1 AND b.session_id=$2',[incident,sessionId]);
+ return r.rows[0]??null;
 }
