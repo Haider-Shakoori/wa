@@ -12,6 +12,7 @@ await mkdir(out,{recursive:false});
 for(const entry of await readdir(live))await cp(resolve(live,entry),resolve(out,entry),{recursive:true,errorOnExist:true,force:false});
 await cp(resolve(repo,'apps/api/src/worker-ownership'),resolve(out,'worker-ownership'),{recursive:true,errorOnExist:true,force:false});
 await cp(resolve(repo,'ops/relaywa-edge-worker/fenced-worker-callback.controller.ts'),resolve(out,'worker-bridge/fenced-worker-callback.controller.ts'),{errorOnExist:true,force:false});
+await cp(resolve(repo,'ops/relaywa-edge-worker/background-worker.controller.ts'),resolve(out,'worker-bridge/background-worker.controller.ts'),{errorOnExist:true,force:false});
 for(const [file,patch] of [['worker-bridge.controller.ts',patchLegacyBridge],['worker-session.controller.ts',patchLegacySession],['worker-directory.controller.ts',patchLegacyDirectory],['worker-messages.controller.ts',patchLegacyMessages]]){
  const path=resolve(out,'worker-bridge',file);
  await writeFile(path,patch(await readFile(path,'utf8')));
@@ -28,6 +29,13 @@ messages=exact(messages,"const owner=await this.db.query<{worker_id:string}>('SE
 messages=exact(messages,"    const secret=process.env.WORKER_DISPATCH_SECRET||process.env.JWT_SECRET;\n    const payload=file?new Uint8Array(file):undefined;","    const instanceId=owner.rows[0]?.ownership_instance_id;\n    const secret=process.env.WORKER_DISPATCH_SECRET||process.env.JWT_SECRET;\n    const payload=file?new Uint8Array(file):undefined;");
 messages=exact(messages,"      const routes=JSON.parse(process.env.WORKER_DISPATCH_URLS||'{}') as Record<string,string>;","      if(instanceId){\n        const route=resolveFencedDispatch(instanceId,sessionId,message.id);\n        const response=await fetch(route.url,{method:'POST',redirect:'error',headers:{authorization:'Bearer '+route.secret,...(file?{'content-type':'application/octet-stream'}:{})},...(payload?{body:payload}:{}),signal:AbortSignal.timeout(120000)});\n        if(!response.ok)throw new ServiceUnavailableException({message:'Fenced worker response unavailable. Check message status before retrying.',messageId:message.id});\n        return await this.get(organizationId,sessionId,message.id);\n      }\n      const routes=JSON.parse(process.env.WORKER_DISPATCH_URLS||'{}') as Record<string,string>;");
 messages=exact(messages,"      // A transport timeout can have an unknown outcome. Do not retry or mark an in-flight send failed.","      // A fenced dispatch may have an unknown outcome. Never change its queue state from an ambiguous response.\n      if(instanceId)throw new ServiceUnavailableException({message:'Fenced worker response unavailable. Check message status before retrying.',messageId:message.id});\n      // A transport timeout can have an unknown outcome. Do not retry or mark an in-flight send failed.");
+// An in-flight legacy dispatch can overlap a committed ownership change.
+// Lock the current session before any queued failure write; never update
+// a fenced session based on a pre-transfer legacy dispatch result.
+messages=exact(messages,`await this.db.query("UPDATE whatsapp_messages SET status='failed',last_error=$2,failed_at=now(),updated_at=now() WHERE id=$1 AND status='queued' AND retry_pending=false",[message.id,String(error instanceof Error?error.message:error).slice(0,2000)]);`,`await this.db.transaction(async client=>{
+        const current=await client.query<{ownership_instance_id:string|null}>('SELECT ownership_instance_id FROM whatsapp_sessions WHERE id=$1 AND organization_id=$2 AND deleted_at IS NULL FOR UPDATE',[sessionId,organizationId]);
+        if(current.rows.length===1&&current.rows[0].ownership_instance_id===null)await client.query("UPDATE whatsapp_messages SET status='failed',last_error=$2,failed_at=now(),updated_at=now() WHERE id=$1 AND session_id=$3 AND organization_id=$4 AND status='queued' AND retry_pending=false",[message.id,String(error instanceof Error?error.message:error).slice(0,2000),sessionId,organizationId]);
+      });`);
 await writeFile(messagesPath,messages);
 // Prevent a quarantined lifecycle request from silently becoming stuck
 // queued work. Hold the same session lock as enrollment.
@@ -40,6 +48,6 @@ const modulePath=resolve(out,'app.module.ts');
 let source=await readFile(modulePath,'utf8');
 const anchor='controllers: [AppController, WorkerBridgeController,';
 if(source.split(anchor).length!==2||source.includes('FencedWorkerCallbackController'))throw Error('Unexpected module registration');
-source="import { FencedWorkerCallbackController } from './worker-bridge/fenced-worker-callback.controller';\n"+source.replace(anchor,'controllers: [AppController, FencedWorkerCallbackController, WorkerBridgeController,');
+source="import { BackgroundWorkerController } from './worker-bridge/background-worker.controller';\nimport { FencedWorkerCallbackController } from './worker-bridge/fenced-worker-callback.controller';\n"+source.replace(anchor,'controllers: [AppController, FencedWorkerCallbackController, BackgroundWorkerController, WorkerBridgeController,');
 await writeFile(modulePath,source);
 console.log('STAGED_DISABLED_FENCED_CALLBACK_BRIDGE');
