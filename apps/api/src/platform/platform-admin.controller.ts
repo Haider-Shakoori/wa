@@ -41,6 +41,12 @@ export class PlatformAdminController {
     return this.platform.seoConversionSummary(days);
   }
 
+  @Get('monitoring/outbound-reliability')
+  @PlatformRoles('super_admin','support_admin')
+  outboundReliability(@Query('days') days?: string) {
+    return this.platform.outboundReliability(days);
+  }
+
   @Get('monitoring/overview')
   monitoringOverview() { return this.platform.monitoringOverview(); }
 
