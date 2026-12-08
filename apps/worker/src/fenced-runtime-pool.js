@@ -52,6 +52,14 @@ export class FencedRuntimePool {
          await store.markMessageFailed(row.id,new Error('Message deadline expired before dispatch'));
          return {status:'expired'};
        }
+       if(uploaded!==undefined){
+         const limit=({image:16,video:64,audio:16,document:100})[row.message_type];
+         if(!Buffer.isBuffer(uploaded)||!limit||!uploaded.length||uploaded.length>limit*1024*1024||uploaded.length!==Number(row.media_size_bytes)){
+           await store.markMessageFailed(row.id,new Error('Invalid direct upload before send'));return {status:'failed'};
+         }
+       }else if(['image','video','audio','document'].includes(row.message_type)&&!row.media_url){
+         await store.markMessageFailed(row.id,new Error('Upload bytes unavailable before send'));return {status:'failed'};
+       }
        const result=row.message_type==='text'?await entry.manager.sendText(id,row):
          ['image','video','audio','document'].includes(row.message_type)?await entry.manager.sendMedia(id,row,uploaded):
          await entry.manager.sendAction(id,row);
