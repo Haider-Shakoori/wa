@@ -49,13 +49,13 @@ async function fixture(fn){
    async observe(){return {...snapshot,openIncident:!!state.incident}},
    async verifySupervisors(){return {sourceRestartBlocked:true,targetStartBlocked:true,inventoryVerified:true}},
    async prepareTarget(id,plan,manifest){state.prepared=manifest;return {verified:true}},
-   async startTarget(){state.starts++;rows.get(target.id)[2]={Status:'running',Running:true,Restarting:false,Pid:100};return {started:true}},
    async verifyTarget(){return {sourceStillFenced:true,routingVerified:true,recoveredSessions:1}}
   };
   const args={hostKey:'fixture-host',lockPath:join(root,'host.lock'),inventory:{source,target,sourceRoots:{baileys:sourceRoot},targetRoots:{baileys:targetRoot},backupRoot},db,journal,transfer,host,backupKey,now:()=>now,
    executeDocker:async args=>{
     const row=rows.get(args.at(-1));assert.ok(row);
     if(args[0]==='inspect')return JSON.stringify(row);
+    if(args[0]==='start'){assert.equal(args[1],target.id);assert.equal(state.phase,'ownership_transferred');state.starts++;row[2]={Status:'running',Running:true,Restarting:false,Pid:100};return ''}
     assert.deepEqual(args.slice(0,2),['update','--restart=no']);row[3].Name='no';return '';
    }};
   await fn({args,state,host,sessionId,sourceProfile,targetRoot,backupRoot,backupKey});
