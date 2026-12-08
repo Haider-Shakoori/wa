@@ -1,4 +1,4 @@
-import {readFile,writeFile,mkdir,cp,realpath} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,cp,realpath,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
@@ -8,7 +8,7 @@ const live=await realpath(liveInput),out=resolve(outInput);
 const rel=relative(live,out);
 if(!rel||(!rel.startsWith('..')&&!isAbsolute(rel)))throw Error('Output must be outside the production source directory');
 await mkdir(out,{recursive:false});
-await cp(live,out,{recursive:true,errorOnExist:true,force:false});
+for(const entry of await readdir(live))await cp(resolve(live,entry),resolve(out,entry),{recursive:true,errorOnExist:true,force:false});
 await cp(resolve(repo,'apps/api/src/worker-ownership'),resolve(out,'worker-ownership'),{recursive:true,errorOnExist:true,force:false});
 await cp(resolve(repo,'ops/relaywa-edge-worker/fenced-worker-callback.controller.ts'),resolve(out,'worker-bridge/fenced-worker-callback.controller.ts'),{errorOnExist:true,force:false});
 const modulePath=resolve(out,'app.module.ts');
