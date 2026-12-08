@@ -1,0 +1,76 @@
+name: RelayWA read-only analytics bridge audit
+on:
+  push:
+    branches: [feat/registration-analytics-20261207]
+    paths: ['.github/workflows/relaywa-analytics-bridge-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Inspect analytics storage and bindings (read only)
+        run: |
+          node --input-type=module <<'NODE'
+          const token=process.env.CF_TOKEN, account=process.env.CF_ACCOUNT;
+          if(!token||!account)throw Error('Missing existing Cloudflare credentials');
+          const root='https://api.cloudflare.com/client/v4';
+          const headers={authorization:'Bearer '+token,'content-type':'application/json'};
+          async function api(path,body){
+            const r=await fetch(root+path,{headers,...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+            const j=await r.json();
+            if(!r.ok||!j.success)throw Error('HTTP '+r.status+' codes '+(j.errors??[]).map(x=>x.code).join(','));
+            return j.result;
+          }
+          const report=async(label,f)=>{try{console.log('AUDIT '+label+' '+JSON.stringify(await f()))}catch(e){console.log('AUDIT '+label+'_ERROR '+e.message)}};
+          const a='/accounts/'+account;
+          for(const name of ['relaywa-web','relaywa-api']){
+            await report(name+'_bindings',async()=>{
+              const s=await api(a+'/workers/scripts/'+name+'/settings');
+              return (s.bindings??[]).map(b=>({name:b.name,type:b.type,database_id:b.type==='d1'?(b.id??b.database_id):undefined,service:b.type==='service'?b.service:undefined}));
+            });
+          }
+          await report('D1',async()=>{
+            const dbs=await api(a+'/d1/database?per_page=100');
+            return dbs.filter(d=>/relaywa/i.test(d.name)).map(d=>({name:d.name,uuid:d.uuid}));
+          });
+          const dbs=await api(a+'/d1/database?per_page=100').catch(()=>[]);
+          for(const d of dbs.filter(d=>/relaywa/i.test(d.name))){
+            await report('D1_'+d.name,async()=>{
+              const q=sql=>api(a+'/d1/database/'+d.uuid+'/query',{sql});
+              const tables=(await q("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE '%pageview%' OR name LIKE '%traffic%' OR name LIKE '%analytics%')")).flatMap(x=>x.results??[]);
+              const out=[];
+              for(const {name} of tables){
+                if(!/^[a-zA-Z0-9_]+$/.test(name))continue;
+                const cols=(await q('PRAGMA table_info("'+name+'")')).flatMap(x=>x.results??[]).map(x=>x.name);
+                const date=cols.includes('occurred_at')?'occurred_at':cols.includes('created_at')?'created_at':null;
+                const counts=(await q('SELECT count(*) AS total'+(date?',min('+date+') AS oldest,max('+date+') AS newest':'')+' FROM "'+name+'"')).flatMap(x=>x.results??[]);
+                out.push({name,columns:cols,counts});
+              }
+              return out;
+            });
+          }
+          await report('WEB_ANALYTICS_SITES',async()=>{
+            const r=await api(a+'/rum/site_info');
+            return (Array.isArray(r)?r:r.sites??[]).filter(x=>JSON.stringify(x).includes('relaywa.com')).map(x=>({host:x.host??x.hostname??x.rules?.[0]?.host??'relaywa.com',enabled:x.enabled??x.auto_install??null}));
+          });
+          await report('WORKER_SOURCE_FLAGS',async()=>{
+            const r=await fetch(root+a+'/workers/scripts/relaywa-web',{headers:{authorization:'Bearer '+token}});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const form=await r.formData();
+            const flags=[];
+            for(const [name,value] of form.entries()){
+              if(!/\.(m?js|ts)$/.test(name))continue;
+              const s=typeof value==='string'?value:await value.text();
+              if(/website-events|website_pageviews|WEBSITE_ANALYTICS|ANALYTICS_QUEUE/.test(s))
+                flags.push({module:name,collector:s.includes('website-events/collect'),d1Pageviews:s.includes('website_pageviews'),ingestKey:s.includes('WEBSITE_ANALYTICS_INGEST_KEY'),queue:s.includes('ANALYTICS_QUEUE'),register:s.includes('/register')});
+            }
+            return flags;
+          });
+          console.log('AUDIT COMPLETE');
+          NODE
