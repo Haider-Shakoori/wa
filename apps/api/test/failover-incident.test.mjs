@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import ts from 'typescript';
+import pg from 'pg';
+const source=await readFile(new URL('../src/worker-ownership/failover-incident.ts',import.meta.url),'utf8');
+const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const f=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const url=process.env.RELAYWA_OWNERSHIP_TEST_DATABASE_URL;
+test('durable failover phases enforce complete cohort and retain manual recovery and cooldown',{skip:!url},async()=>{
+ const parsed=new URL(url);assert.equal(parsed.pathname,'/relaywa_ownership_test');assert.ok(['localhost','127.0.0.1'].includes(parsed.hostname));
+ const c=new pg.Client({connectionString:url});await c.connect();
+ try{
+ await c.query('BEGIN');await c.query('SET LOCAL search_path=pg_temp,pg_catalog');
+ const migration=await readFile(new URL('../migrations/060_failover_incident_journal.sql',import.meta.url),'utf8');
+ await c.query(migration.replaceAll('CREATE TABLE IF NOT EXISTS','CREATE TEMP TABLE IF NOT EXISTS'));
+ const sourceInstance=randomUUID(),targetInstance=randomUUID();
+ const plan={sourceWorker:'primary',targetWorker:'standby',sourceInstance,targetInstance,sessions:[1,2].map(()=>({sessionId:randomUUID(),organizationId:randomUUID(),workerId:'primary',instanceId:sourceInstance,epoch:'1',engine:'baileys'}))};
+ const incident=await f.beginFailoverIncident(c,'test-host',plan);
+ await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',plan),/already active/);
+ const phase=(a,b,e={})=>f.recordFailoverPhase(c,incident,a,b,e);
+ await assert.rejects(()=>phase('planned','auth_ready',{count:2}),/Invalid phase/);
+ await phase('planned','fenced',{verified:true});await phase('fenced','backup_verified',{reference:'backup-test'});
+ await f.recordFailoverAuthMove(c,incident,plan.sessions[0].sessionId,'auth-a');
+ await assert.rejects(()=>phase('backup_verified','auth_ready',{count:2}),/cohort incomplete/);
+ await assert.rejects(()=>f.recordFailoverAuthMove(c,incident,plan.sessions[0].sessionId,'auth-a'),/already recorded/);
+ await f.recordFailoverAuthMove(c,incident,plan.sessions[1].sessionId,'auth-b');
+ await phase('backup_verified','auth_ready',{count:2});
+ await phase('auth_ready','ownership_transferred',{count:2});await phase('ownership_transferred','target_started');
+ await assert.rejects(()=>f.finishFailoverIncident(c,incident),/not verified/);
+ await phase('target_started','verified',{count:2});await f.finishFailoverIncident(c,incident);
+ await assert.rejects(()=>f.beginFailoverIncident(c,'test-host',plan),/already active/);
+ const second=await f.beginFailoverIncident(c,'test-host-2',plan);
+ await f.requireFailoverManualRecovery(c,second);
+ await assert.rejects(()=>f.recordFailoverPhase(c,second,'planned','fenced',{verified:true}),/not eligible/);
+ await assert.rejects(()=>f.beginFailoverIncident(c,'test-host-2',plan),/already active/);
+ assert.equal((await c.query('SELECT count(*)::int AS n FROM relaywa_failover_phase_events WHERE incident_id=$1',[incident])).rows[0].n,7);
+ await c.query('ROLLBACK');
+ }finally{await c.end()}
+});
