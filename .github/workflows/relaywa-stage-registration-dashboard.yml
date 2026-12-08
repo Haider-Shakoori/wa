@@ -1,0 +1,22 @@
+name: Stage registration analytics dashboard
+on:
+  push:
+    branches: [feat/registration-analytics-20261207]
+    paths: ['.github/workflows/relaywa-stage-registration-dashboard.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Stage Cloudflare admin asset only
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node ops/relaywa-analytics-bridge/stage-registration-dashboard.mjs
