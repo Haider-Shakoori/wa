@@ -1,0 +1,17 @@
+[Unit]
+Description=RelayWA read-only Cloudflare analytics synchronization
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/opt/relaywa-analytics-bridge
+ExecStart=/bin/bash /opt/relaywa-analytics-bridge/ops/relaywa-analytics-bridge/sync-vps.sh
+TimeoutStartSec=240
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
