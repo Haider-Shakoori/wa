@@ -125,3 +125,18 @@ test('runtime fences reject old owner, stale generation, wrong attempt and histo
  await c.query('ROLLBACK');
  }finally{await c.end()}
 });
+
+test('expired wall-clock lease cannot be used in a long-running transaction',{skip:!url},async()=>{
+ const parsed=new URL(url);assert.equal(parsed.pathname,'/relaywa_ownership_test');assert.ok(['localhost','127.0.0.1'].includes(parsed.hostname));
+ const c=new pg.Client({connectionString:url});await c.connect();
+ try{
+  await c.query('BEGIN');
+  await c.query('CREATE TEMP TABLE whatsapp_sessions(id text PRIMARY KEY,organization_id text,worker_id text,ownership_epoch bigint,deleted_at timestamptz,worker_lease_expires_at timestamptz,last_heartbeat_at timestamptz,updated_at timestamptz) ON COMMIT DROP');
+  await c.query("INSERT INTO whatsapp_sessions(id,organization_id,worker_id,ownership_epoch,worker_lease_expires_at) VALUES ('s','o','w',1,now()+interval '100 milliseconds')");
+  await c.query('SELECT pg_sleep(0.2)');
+  const grant={sessionId:'s',organizationId:'o',workerId:'w',epoch:'1'};
+  assert.equal(await f.lockRuntimeOwnership(c,grant),false);
+  assert.equal(await f.renewOwnedSession(c,grant,45000),false);
+  await c.query('ROLLBACK');
+ }finally{await c.end()}
+});
