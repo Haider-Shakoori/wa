@@ -6,7 +6,7 @@ function wrap(s,name,klass,kind,auth,header,body,id,worker){
  const open=s.indexOf('{',s.indexOf('body:Input)',start)>=0&&s.indexOf('body:Input)',start)<s.indexOf('\n',start)?s.indexOf('body:Input)',start):s.indexOf('b:Input)',start));
  if(open<start||open>s.indexOf('\n',start))throw Error('Unexpected signature '+name);
  const line=`\n  if(!isTransactionScoped(this.db)){${auth}return withLegacyOwnership(this.db,'${kind}',${id},${worker},scoped=>new ${klass}(scoped).${name}(${header},${body}));}`;
- return s.slice(0,open+1)+line+s.slice(open+1);
+ return s.slice(0,open).trimEnd()+':Promise<any> {'+line+s.slice(open+1);
 }
 const imports="import { isTransactionScoped, withLegacyOwnership } from '../worker-ownership/legacy-ownership-gate';\n";
 export function patchLegacyBridge(s){
@@ -36,6 +36,6 @@ export function patchLegacyMessages(s){
  s=replace(s,"AND s.status='connected' AND s.worker_id=$1 AND s.worker_lease_expires_at>now() AND sub.status","AND s.status='connected' AND s.worker_id=$1 AND s.ownership_instance_id IS NULL AND s.worker_lease_expires_at>now() AND sub.status");
  s=replace(s,"FOR UPDATE OF m SKIP LOCKED LIMIT 1","FOR UPDATE OF s,m SKIP LOCKED LIMIT 1");
  // Global expiry sweep must not alter fenced queue entries.
- s=replace(s,"WHERE direction='outbound' AND status='queued' AND retry_pending=true AND retry_expires_at<=now() AND provider_message_id IS NULL AND sent_at IS NULL","WHERE direction='outbound' AND status='queued' AND retry_pending=true AND retry_expires_at<=now() AND provider_message_id IS NULL AND sent_at IS NULL AND EXISTS (SELECT 1 FROM whatsapp_sessions s WHERE s.id=whatsapp_messages.session_id AND s.organization_id=whatsapp_messages.organization_id AND s.ownership_instance_id IS NULL)");
+ s=replace(s,"WHERE direction='outbound' AND status='queued' AND retry_pending=true AND retry_expires_at<=now() AND provider_message_id IS NULL AND sent_at IS NULL","WHERE direction='outbound' AND status='queued' AND retry_pending=true AND retry_expires_at<=now() AND provider_message_id IS NULL AND sent_at IS NULL AND NOT EXISTS (SELECT 1 FROM whatsapp_sessions s WHERE s.id=whatsapp_messages.session_id AND s.organization_id=whatsapp_messages.organization_id AND s.ownership_instance_id IS NOT NULL)");
  return imports+s;
 }
