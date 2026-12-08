@@ -1,7 +1,7 @@
 // One manager per session generation. No promotion, implicit replacement,
 // or shared auth-state handoff. The host must fence the old process first.
 import {createScopedRuntimeStore} from './scoped-runtime-store.js';
-import {safeTextRetryAt} from './outbound-retry-policy.js';
+import {PreSendUnavailableError,safeTextRetryAt} from './outbound-retry-policy.js';
 import {captureOwnership} from './runtime-ownership-grant.js';
 export class FencedRuntimePool {
  #entries=new Map();
@@ -59,6 +59,7 @@ export class FencedRuntimePool {
      }catch(error){
        const due=process.env.SAFE_OUTBOUND_RETRIES_ENABLED==='true'?safeTextRetryAt(row,error):null;
        if(due&&await store.scheduleSafeTextRetry(row,due))return {status:'retrying'};
+       if(error instanceof PreSendUnavailableError){await store.markMessageFailed(row.id,error);return {status:'failed'};}
        // No blind failure update for ambiguous provider outcomes. Leave the
        // existing claim for operator reconciliation.
        throw error;
@@ -72,6 +73,7 @@ export class FencedRuntimePool {
    try{return await this.#send(entry,id,row,uploaded)}
    finally{entry.busy=false}
  }
+ async heartbeat(id){const entry=this.#entry(id);return entry.scoped.store.heartbeat(id)}
  async pollOnce(id){
    const entry=this.#entry(id);
    if(entry.busy)return {status:'busy'};
