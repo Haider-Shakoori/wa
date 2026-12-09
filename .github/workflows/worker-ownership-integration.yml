@@ -56,7 +56,7 @@ jobs:
         run: node --test apps/api/test/fenced-dispatch-routing.test.mjs
 
       - name: Validate read-only host observation
-        run: node --test ops/relaywa-edge-worker/host-observation.test.mjs ops/relaywa-edge-worker/operational-host-adapter.test.mjs ops/relaywa-edge-worker/production-readiness.test.mjs ops/relaywa-edge-worker/coordinator-secrets.test.mjs
+        run: node --test ops/relaywa-edge-worker/host-observation.test.mjs ops/relaywa-edge-worker/operational-host-adapter.test.mjs ops/relaywa-edge-worker/production-readiness.test.mjs ops/relaywa-edge-worker/coordinator-secrets.test.mjs ops/relaywa-edge-worker/backup-key-escrow.test.mjs
 
   docker-rehearsal:
     runs-on: ubuntu-latest
