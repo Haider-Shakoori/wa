@@ -6,7 +6,7 @@ const check=(v,m)=>{if(!v)throw Error(m)};
 const ref=v=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,100}$/.test(v)&&v!=='.'&&v!=='..';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function publicIdentity(key){
- const k=createPublicKey(key);
+ const k=key?.type==='public'?key:createPublicKey(key);
  check(k.asymmetricKeyType==='rsa'&&k.asymmetricKeyDetails.modulusLength>=3072,'Recovery key must be RSA 3072-bit or stronger');
  return {key:k,fingerprint:createHash('sha256').update(k.export({type:'spki',format:'der'})).digest('hex')};
 }
@@ -28,7 +28,7 @@ export function wrapBackupKey({key,keyReference,recipientPublicKey,expectedFinge
 // return only the receipt. This function does not print decrypted material.
 export function recoverEscrowReceipt({record,recipientPrivateKey}){
  validate(record);
- const privateKey=createPrivateKey(recipientPrivateKey),identity=publicIdentity(privateKey);
+ const privateKey=recipientPrivateKey?.type==='private'?recipientPrivateKey:createPrivateKey(recipientPrivateKey),identity=publicIdentity(privateKey);
  check(identity.fingerprint===record.recipientFingerprint,'Recovery identity mismatch');
  const key=privateDecrypt({key:privateKey,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256',oaepLabel:label(record)},Buffer.from(record.ciphertext,'base64'));
  try{
