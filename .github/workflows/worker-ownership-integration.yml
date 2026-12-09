@@ -1,0 +1,74 @@
+name: Worker ownership foundation integration
+on:
+  push:
+    branches: [feat/fenced-worker-ownership-20261208]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ownership_test
+          POSTGRES_PASSWORD: ownership_test
+          POSTGRES_DB: relaywa_ownership_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ownership_test -d relaywa_ownership_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: {version: '12.9.1', run_install: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: pnpm install --filter @wa/api --no-frozen-lockfile --ignore-scripts
+      - name: Verify handoff serialization in disposable PostgreSQL
+        env:
+          RELAYWA_OWNERSHIP_TEST_DATABASE_URL: postgresql://ownership_test:ownership_test@127.0.0.1:5432/relaywa_ownership_test
+        run: node --test apps/api/test/worker-ownership-foundation.test.mjs apps/api/test/worker-runtime-fence.test.mjs apps/api/test/failover-incident.test.mjs apps/api/test/fenced-acquisition.test.mjs apps/api/test/initial-primary-enrollment.test.mjs apps/api/test/coordinator-role.test.mjs
+
+      - name: Verify cold auth handoff using synthetic files only
+        run: node --test ops/relaywa-edge-worker/cold-auth-handoff.test.mjs ops/relaywa-edge-worker/migrate-legacy-auth.test.mjs
+
+      - name: Exercise failover coordinator with simulated worker and database failures
+        run: node --test ops/relaywa-edge-worker/failover-coordinator.test.mjs
+
+      - name: Verify Docker fencing adapter and encrypted synthetic backup
+        run: node --test ops/relaywa-edge-worker/docker-fence.test.mjs ops/relaywa-edge-worker/encrypted-auth-backup.test.mjs
+
+      - name: Verify replacement worker startup and private dispatch with synthetic engine
+        run: node --test apps/worker/test/fenced-standby-runtime.test.mjs apps/worker/test/scoped-runtime-store.test.mjs apps/worker/test/background-services.test.mjs
+
+      - name: Exercise composed failover driver and actual Linux host lock with synthetic profiles
+        run: node --test ops/relaywa-edge-worker/failover-driver.test.mjs
+
+      - name: Validate private target provisioning with synthetic auth roots
+        run: node --test ops/relaywa-edge-worker/provision-fenced-target.test.mjs
+
+      - name: Validate stopped replacement container specification
+        run: node --test ops/relaywa-edge-worker/stopped-runtime-spec.test.mjs
+
+      - name: Verify dynamically provisioned private API dispatch routes
+        run: node --test apps/api/test/fenced-dispatch-routing.test.mjs
+
+      - name: Validate read-only host observation
+        run: node --test ops/relaywa-edge-worker/host-observation.test.mjs ops/relaywa-edge-worker/operational-host-adapter.test.mjs ops/relaywa-edge-worker/production-readiness.test.mjs ops/relaywa-edge-worker/coordinator-secrets.test.mjs ops/relaywa-edge-worker/backup-key-escrow.test.mjs ops/relaywa-edge-worker/docker-authority-audit.test.mjs
+
+  docker-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: docker pull alpine:3.22
+      - name: Rehearse real Docker fencing and synthetic auth recovery
+        env:
+          RELAYWA_REAL_DOCKER_REHEARSAL: 'true'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          node --test ops/relaywa-edge-worker/real-docker-rehearsal.test.mjs
