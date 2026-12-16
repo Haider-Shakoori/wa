@@ -1,0 +1,40 @@
+name: RelayWA Stripe sandbox portal cancellation
+on:
+  push:
+    branches: [feat/self-service-cancellation]
+    paths:
+      - '.github/workflows/stripe-portal-cancellation-sandbox.yml'
+      - 'apps/api/scripts/stripe-portal-cancellation-sandbox.mjs'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/stripe-portal-cancellation-sandbox.yml'
+      - 'apps/api/scripts/stripe-portal-cancellation-sandbox.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sandbox-portal:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/self-service-cancellation')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.9.1
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned browser runner into scratch space
+        run: |
+          npm install --prefix "$RUNNER_TEMP/portal-test" --no-save --ignore-scripts playwright@1.61.1
+          "$RUNNER_TEMP/portal-test/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify customer cancels in Stripe portal, without charge or refund
+        run: |
+          export PLAYWRIGHT_CI_MODULE="$RUNNER_TEMP/portal-test/node_modules/playwright/index.mjs"
+          pnpm --filter @wa/api exec node scripts/stripe-portal-cancellation-sandbox.mjs

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -101,13 +101,23 @@ export class PaymentsService {
     const result = await this.db.query<{
       provider_customer_id: string | null;
       provider_subscription_id: string | null;
-    }>(`SELECT provider_customer_id, provider_subscription_id
+      stripe_livemode: boolean | null;
+    }>(`SELECT provider_customer_id, provider_subscription_id, stripe_livemode
        FROM organization_subscriptions
-       WHERE organization_id=$1 AND provider='stripe' AND stripe_livemode=$2 LIMIT 1`,
-       [organizationId,this.stripe.isLiveMode()]);
+       WHERE organization_id=$1 AND provider='stripe' LIMIT 1`,
+       [organizationId]);
     const subscription = result.rows[0];
     if (!subscription?.provider_customer_id || !subscription.provider_subscription_id) {
       throw new ConflictException('No active Stripe billing customer is linked to this workspace');
+    }
+    let stripeLivemode: boolean;
+    try {
+      stripeLivemode = this.stripe.isLiveMode();
+    } catch {
+      throw new ServiceUnavailableException('Stripe billing management is temporarily unavailable');
+    }
+    if (subscription.stripe_livemode !== stripeLivemode) {
+      throw new ConflictException('No Stripe billing customer is linked in this billing mode');
     }
     const url = await this.stripe.createBillingPortal(subscription.provider_customer_id);
     return { url };
