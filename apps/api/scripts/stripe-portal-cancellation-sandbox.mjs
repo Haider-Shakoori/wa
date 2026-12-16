@@ -50,15 +50,23 @@ try {
   assert.equal(portal.configuration,config.id);
   assert.equal(new URL(portal.url).origin,'https://billing.stripe.com');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage();
+  const page=await browser.newPage({locale:'en-US'});
+  let stage='open portal';
   try {
-    await page.goto(portal.url,{waitUntil:'domcontentloaded',timeout:30000});
-    const cancel=page.getByRole('button',{name:/^(cancel subscription|confirm cancellation)$/i});
+    const response=await page.goto(portal.url,{waitUntil:'domcontentloaded',timeout:30000});
+    console.log('Sandbox portal document status: '+(response?.status() ?? 'unknown'));
+    stage='find cancellation control';
+    const cancel=page.getByRole('button',{name:/^(cancel subscription|cancel plan|confirm cancellation|cancel)$/i}).or(page.getByRole('link',{name:/^(cancel subscription|cancel plan)$/i})).filter({visible:true});
     await cancel.click({timeout:15000});
+    stage='verify Stripe record';
     let observed;
     for(let i=0;i<12;i++){
       observed=await stripe.subscriptions.retrieve(initial.id);
       if(observed.cancel_at_period_end || observed.cancel_at===end)break;
+      if(i===2){
+        const confirm=page.getByRole('button',{name:/^confirm cancellation$/i}).filter({visible:true});
+        if(await confirm.count()===1 && await confirm.isEnabled())await confirm.click({timeout:5000});
+      }
       await new Promise(resolve=>setTimeout(resolve,1000));
     }
     assert.equal(observed.livemode,false);
@@ -66,9 +74,12 @@ try {
     assert.ok(observed.cancel_at_period_end || observed.cancel_at===end,'Renewal must be stopped');
     assert.equal(observed.cancel_at ?? end,end,'Access must not extend beyond the paid period');
     assert.equal(observed.items.data[0].current_period_end,end);
-  } catch {
-    // Do not expose a private portal-session URL or checkout browser trace in CI.
-    throw new Error('Hosted sandbox portal did not confirm a scheduled end-of-period cancellation.');
+  } catch (error) {
+    // Report only allowlisted control words; never expose the private URL or full page.
+    const text=await page.locator('body').innerText({timeout:3000}).catch(()=> '');
+    const keywords=['Cancel subscription','Cancel plan','Confirm cancellation','Return to','Something went wrong','Verify you are human','Access denied','expired'].filter(word=>text.toLowerCase().includes(word.toLowerCase()));
+    const name=['TimeoutError','AssertionError','Error'].includes(error?.name)?error.name:'UnknownError';
+    throw new Error('Sandbox portal did not pass stage: '+stage+' ('+name+'). Visible markers: '+(keywords.join(', ')||'none'));
   }
   await stripe.testHelpers.testClocks.advance(clock.id,{frozen_time:end+7200});
   await waitClock();
