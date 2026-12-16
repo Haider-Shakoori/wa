@@ -5,11 +5,17 @@ on:
     paths:
       - '.github/workflows/stripe-portal-cancellation-sandbox.yml'
       - 'apps/api/scripts/stripe-portal-cancellation-sandbox.mjs'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/stripe-portal-cancellation-sandbox.yml'
+      - 'apps/api/scripts/stripe-portal-cancellation-sandbox.mjs'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   sandbox-portal:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/self-service-cancellation')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
