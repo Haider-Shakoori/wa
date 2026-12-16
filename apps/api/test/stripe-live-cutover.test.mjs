@@ -16,7 +16,10 @@ test('sandbox subscription does not block first live Checkout',async()=>{
  const payments=await read('../src/payments/payments.service.ts');
  assert.match(payments,/provider_subscription_id IS NOT NULL AND stripe_livemode=\$2/);
  assert.match(payments,/stripe_livemode\)\s*VALUES \(\$1,\$2,\$3,'stripe',\$4,'pending',\$5,\$6,\$7\)/);
- assert.match(payments,/WHERE organization_id=\$1 AND provider='stripe' AND stripe_livemode=\$2 LIMIT 1/);
+ const portal=payments.split('async createStripeBillingPortal(')[1]?.split('async createManual(')[0];
+ assert.match(portal,/WHERE organization_id=\$1 AND provider='stripe' LIMIT 1/);
+ assert.match(portal,/subscription\.stripe_livemode !== stripeLivemode/);
+ assert.ok(portal.indexOf('subscription.stripe_livemode !== stripeLivemode') < portal.indexOf('this.stripe.createBillingPortal'));
  assert.match(payments,/AND stripe_livemode=\$2 FOR UPDATE/);
 });
 test('cancellation/failure/status all check same Stripe environment',async()=>{
