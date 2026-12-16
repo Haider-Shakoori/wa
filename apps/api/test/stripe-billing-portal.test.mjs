@@ -16,7 +16,7 @@ test('renewal card portal belongs to authenticated billing-managed organization'
 
 test('card entry stays on Stripe and is offered in subscription settings', async () => {
   const view = await readFile(new URL('../../web/components/relay-workspace.tsx', import.meta.url), 'utf8');
-  assert.match(view, /Manage renewal card/);
+  assert.match(view, /Open Stripe billing portal/);
   assert.match(view, /\/billing\/stripe\/billing-portal/);
   assert.match(view, /billing\.stripe\.com/);
 });
