@@ -42,6 +42,13 @@ jobs:
         run: pnpm install --no-frozen-lockfile
       - name: Build API
         run: pnpm --dir apps/api build
+      - name: Seed the PostgreSQL compatibility fixture for imported enterprise accounts
+        run: |
+          # Migration 053 adds a registry to an imported table. This workflow has
+          # no customer import; seed only its two referenced columns, with no rows.
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE enterprise_accounts (id TEXT PRIMARY KEY, organization_id TEXT NOT NULL);
+          SQL
       - name: Initialize isolated PostgreSQL schema
         run: pnpm --dir apps/api migrate
       - name: Start API on ephemeral runner
@@ -84,6 +91,13 @@ jobs:
             assert.equal(result.status,401,path+' missing auth guard');
             console.log('PASS anonymous '+path+' 401');
           }
+          const portalPath='/billing/stripe/billing-portal';
+          const anonymousPortal=await request(portalPath,{method:'POST'});
+          assert.equal(anonymousPortal.status,401,'anonymous callers must not start a portal session');
+          const trialPortal=await request(portalPath,{method:'POST',token});
+          assert.equal(trialPortal.status,409,'unlinked trial must not get a Stripe portal session');
+          assert.equal(trialPortal.data.url,undefined,'unlinked trial must not receive a portal URL');
+          console.log('PASS Stripe portal denies anonymous and unlinked trial sessions');
           NODE
       - name: Print API diagnostics on failure
         if: failure()
