@@ -1,0 +1,35 @@
+name: RelayWA billing compatibility preflight
+on:
+  pull_request:
+    branches: [main]
+    paths: [ops/relaywa-billing-release/**, .github/workflows/relaywa-billing-release-preflight.yml, apps/api/src/payments/**]
+permissions:
+  contents: read
+jobs:
+  artifact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/api build
+      - name: Verify the compiled portal-only patch against synthetic bridge fixtures
+        run: RELAYWA_COMPILED_CANDIDATE="$PWD/apps/api/dist/payments/payments.service.js" node --test ops/relaywa-billing-release/reconcile-compiled.test.mjs
+      - name: Package verified candidate, not a production replacement
+        run: |
+          mkdir -p "$RUNNER_TEMP/relaywa-billing-candidate"
+          cp apps/api/dist/payments/payments.service.js ops/relaywa-billing-release/reconcile-compiled.mjs "$RUNNER_TEMP/relaywa-billing-candidate/"
+          git rev-parse HEAD > "$RUNNER_TEMP/relaywa-billing-candidate/HEAD"
+          cd "$RUNNER_TEMP/relaywa-billing-candidate"
+          sha256sum HEAD payments.service.js reconcile-compiled.mjs > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relaywa-billing-portal-candidate-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/relaywa-billing-candidate
+          retention-days: 3
